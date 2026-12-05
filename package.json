@@ -1,0 +1,24 @@
+{
+  "name": "sri-homoeo-care-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "Sri"
+  ],
+  "scripts": {
+    "dev": "npm --prefix Sri run dev",
+    "build": "npm --prefix Sri run build",
+    "start": "npm --prefix Sri run start",
+    "lint": "npm --prefix Sri run lint",
+    "typecheck": "npm --prefix Sri run typecheck",
+    "test": "npm --prefix Sri run test"
+  },
+  "overrides": {
+    "rolldown": "1.2.1"
+  },
+  "dependencies": {
+    "@types/qrcode": "^1.5.6",
+    "jsqr": "^1.4.0",
+    "qrcode": "^1.5.4"
+  }
+}

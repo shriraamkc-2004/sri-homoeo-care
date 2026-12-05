@@ -1,0 +1,411 @@
+@import url("https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap");
+
+:root {
+  --shc-forest: #064522;
+  --shc-deep-green: #003719;
+  --shc-gold: #c69a32;
+  --shc-light-gold: #e8d49b;
+  --shc-cream: #fbf9f0;
+  --shc-black: #171717;
+}
+
+.shc-prescription-wrapper {
+  padding: 20px;
+  background: var(--surface, #f5f3ef);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow-y: auto;
+  max-height: 90vh;
+}
+
+.shc-prescription-sheet {
+  width: 210mm;
+  min-height: 297mm;
+  margin: auto;
+  padding: 12mm;
+  position: relative;
+  overflow: hidden;
+  background: white;
+  border: 2px solid var(--shc-forest);
+  outline: 1px solid var(--shc-gold);
+  outline-offset: -6px;
+  display: flex;
+  flex-direction: column;
+  color: var(--shc-black);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.1);
+}
+
+/* HEADER */
+.shc-prescription-header {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  align-items: center;
+  gap: 15px;
+  padding-bottom: 15px;
+  border-bottom: 2px solid var(--shc-gold);
+}
+
+.shc-brand-section {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.shc-brand-logo {
+  width: 95px;
+  height: 95px;
+  object-fit: contain;
+}
+
+.shc-brand-name {
+  border-left: 2px solid var(--shc-forest);
+  padding-left: 14px;
+  text-align: center;
+}
+
+.shc-brand-name h1 {
+  font-family: "Cormorant Garamond", serif;
+  font-size: 25px;
+  margin: 0;
+  color: var(--shc-deep-green);
+  white-space: nowrap;
+}
+
+.shc-brand-name h2 {
+  font-family: "Cormorant Garamond", serif;
+  font-size: 22px;
+  letter-spacing: 7px;
+  margin: 0;
+  color: var(--shc-deep-green);
+}
+
+.shc-brand-name p {
+  font-family: "Cormorant Garamond", serif;
+  font-style: italic;
+  font-size: 14px;
+  margin: 3px 0;
+  color: var(--shc-gold);
+}
+
+.shc-doctor-section {
+  text-align: center;
+  border-left: 1px solid var(--shc-light-gold);
+  padding-left: 10px;
+}
+
+.shc-doctor-section h2 {
+  color: var(--shc-forest);
+  font-family: "Cormorant Garamond", serif;
+  font-size: 20px;
+  margin: 5px 0;
+}
+
+.shc-doctor-section p {
+  margin: 3px 0 8px;
+  font-size: 12.5px;
+  color: #4b5563;
+}
+
+.shc-doctor-section span {
+  display: inline-block;
+  background: var(--shc-deep-green);
+  color: white;
+  border: 1px solid var(--shc-gold);
+  border-radius: 20px;
+  padding: 4px 14px;
+  font-size: 11.5px;
+}
+
+/* CONTACT */
+.shc-contact-section {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 0;
+  font-size: 11px;
+  border-bottom: 1px solid var(--shc-gold);
+  color: #374151;
+}
+
+/* SERVICES */
+.shc-services-bar {
+  margin: 10px 0;
+  padding: 8px 5px;
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  gap: 5px;
+  background: var(--shc-deep-green);
+  border: 2px solid var(--shc-gold);
+  border-radius: 25px;
+  color: white;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* PATIENT DETAILS */
+.shc-patient-details {
+  display: grid;
+  grid-template-columns: 1.3fr 0.9fr;
+  gap: 15px;
+  padding: 14px 16px;
+  border: 1px solid var(--shc-forest);
+  border-radius: 10px;
+  background: var(--shc-cream);
+  font-size: 12px;
+}
+
+.shc-patient-left,
+.shc-patient-right {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shc-patient-right {
+  border-left: 1px solid var(--shc-gold);
+  padding-left: 15px;
+}
+
+.shc-field-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.shc-label {
+  font-weight: 700;
+  color: var(--shc-deep-green);
+  min-width: 95px;
+}
+
+.shc-val {
+  flex: 1;
+  border-bottom: 1px dashed #cbd5e1;
+  padding-bottom: 2px;
+  color: var(--shc-black);
+}
+
+/* PRESCRIPTION AREA */
+.shc-prescription-body {
+  position: relative;
+  flex: 1;
+  min-height: 110mm;
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+}
+
+.shc-rx-heading {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  margin-bottom: 10px;
+}
+
+.shc-rx-heading span {
+  font-family: "Cormorant Garamond", serif;
+  font-size: 55px;
+  font-style: italic;
+  font-weight: 700;
+  color: var(--shc-forest);
+  line-height: 1;
+}
+
+.shc-rx-heading::after {
+  content: "";
+  flex: 1;
+  height: 2px;
+  background: linear-gradient(to right, var(--shc-gold), var(--shc-forest));
+}
+
+.shc-watermark-logo {
+  position: absolute;
+  width: 280px;
+  height: 280px;
+  object-fit: contain;
+  opacity: 0.05;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.shc-remedies-container {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+}
+
+.shc-remedy-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.shc-remedy-table th {
+  background: var(--shc-deep-green);
+  color: white;
+  padding: 7px 10px;
+  text-align: left;
+  font-size: 11px;
+  border: 1px solid var(--shc-forest);
+}
+
+.shc-remedy-table td {
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  vertical-align: top;
+}
+
+.shc-remedy-table tbody tr:nth-child(even) {
+  background: #fdfbf7;
+}
+
+/* FOOTER */
+.shc-prescription-footer {
+  display: grid;
+  grid-template-columns: 1.4fr 0.8fr;
+  gap: 15px;
+  align-items: end;
+  margin-top: 10px;
+  padding-bottom: 10px;
+}
+
+.shc-general-advice {
+  border: 1px solid var(--shc-gold);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--shc-cream);
+}
+
+.shc-general-advice h3 {
+  display: inline-block;
+  background: var(--shc-deep-green);
+  color: white;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-family: "Cormorant Garamond", serif;
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.shc-general-advice ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.shc-general-advice li {
+  font-size: 10px;
+  line-height: 1.7;
+  color: #374151;
+}
+
+.shc-general-advice li::before {
+  content: "✓";
+  color: var(--shc-forest);
+  font-weight: bold;
+  margin-right: 6px;
+}
+
+.shc-signature {
+  text-align: center;
+  padding-bottom: 5px;
+}
+
+.shc-sig-line {
+  border-top: 1px solid #333;
+  margin-bottom: 6px;
+}
+
+.shc-signature strong {
+  font-family: "Cormorant Garamond", serif;
+  font-style: italic;
+  color: var(--shc-forest);
+  font-size: 15px;
+}
+
+/* BRAND FOOTER */
+.shc-brand-footer {
+  margin: 0 -12mm -12mm;
+  padding: 11px 5px;
+  background: var(--shc-deep-green);
+  border-top: 3px solid var(--shc-gold);
+  color: white;
+  text-align: center;
+  font-family: "Cormorant Garamond", serif;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 2px;
+}
+
+.shc-brand-footer span {
+  color: var(--shc-gold);
+  margin: 0 8px;
+}
+
+/* CONTROLS */
+.shc-print-controls {
+  display: flex;
+  gap: 10px;
+  margin-top: 15px;
+}
+
+.shc-btn-primary {
+  padding: 10px 20px;
+  background: var(--shc-deep-green);
+  color: white;
+  border: 1px solid var(--shc-gold);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.shc-btn-secondary {
+  padding: 10px 20px;
+  background: var(--shc-gold);
+  color: #171717;
+  border: 1px solid var(--shc-deep-green);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.shc-btn-outline {
+  padding: 10px 20px;
+  background: transparent;
+  color: var(--shc-deep-green);
+  border: 1px solid var(--shc-deep-green);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+@media print {
+  body {
+    background: white !important;
+  }
+  .shc-prescription-wrapper {
+    padding: 0;
+    background: white;
+    max-height: none;
+    overflow: visible;
+  }
+  .shc-prescription-sheet {
+    box-shadow: none;
+    margin: 0;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

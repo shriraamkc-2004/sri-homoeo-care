@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "available": true,
+  "packageId": "com.srihomeoclinic.app",
+  "version": "2.2.0",
+  "versionName": "2.2.0",
+  "versionCode": 9,
+  "filename": "Sri-Homoeo-Care-v2.2.0.apk",
+  "downloadUrl": "/api/downloads/Sri-Homoeo-Care-v2.2.0.apk",
+  "directDownloadUrl": "/downloads/homoeo-care.apk",
+  "releaseNotes": "Google Play Core In-App Update manager, non-intrusive update notification overlay, 'Check for updates' settings menu item, Firebase Cloud Messaging (FCM) push integration, and unified portal authentication.",
+  "mandatory": false
+}

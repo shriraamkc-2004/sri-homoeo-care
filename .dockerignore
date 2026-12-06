@@ -1,0 +1,11 @@
+node_modules
+Sri/node_modules
+Sri/.output
+Sri/dist
+.git
+.env
+.env.*
+!.env.example
+*.log
+.aistudio
+Sri-App

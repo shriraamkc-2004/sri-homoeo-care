@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const COOKIE_NAME = "shc_gfit_token";
+const STATE_COOKIE_NAME = "shc_gfit_oauth_state";
 
 function resolveCallbackUrl(request: Request): string {
   const configuredOrigin = (process.env["APP_URL"] ?? "").trim().replace(/\/+$/, "");
@@ -11,10 +12,56 @@ function resolveCallbackUrl(request: Request): string {
   return `${reqUrl.origin}/api/fitness/google-fit/callback`;
 }
 
+function readCookieValue(request: Request, name: string): string | null {
+  const cookieHeader = request.headers.get("cookie") ?? "";
+  for (const part of cookieHeader.split(";")) {
+    const [key, ...rest] = part.trim().split("=");
+    if (key === name && rest.length > 0) {
+      try {
+        return decodeURIComponent(rest.join("="));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeJsonForInlineScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+async function timingSafeStateMatch(
+  expected: string | null,
+  received: string | null,
+): Promise<boolean> {
+  if (!expected || !received) return false;
+  const { timingSafeEqual } = await import("node:crypto");
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(received, "utf8");
+  if (a.length !== b.length || a.length < 16) return false;
+  return timingSafeEqual(a, b);
+}
+
 function renderPopupCompletionHtml(success: boolean, detail: string): string {
-  const payload = JSON.stringify({
+  const safeDetail = detail.slice(0, 200);
+  const payload = safeJsonForInlineScript({
     type: success ? "GOOGLE_FIT_OAUTH_SUCCESS" : "GOOGLE_FIT_OAUTH_ERROR",
-    detail,
+    detail: safeDetail,
   });
   return `<!doctype html>
 <html lang="en">
@@ -29,12 +76,12 @@ function renderPopupCompletionHtml(success: boolean, detail: string): string {
   <body>
     <div class="box">
       <h2>${success ? "Google Fit Connected" : "Google Fit Authorization Incomplete"}</h2>
-      <p>${detail.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>
+      <p>${escapeHtml(safeDetail)}</p>
       <p>This window will close automatically.</p>
     </div>
     <script>
       if (window.opener) {
-        window.opener.postMessage(${payload}, "*");
+        window.opener.postMessage(${payload}, window.location.origin);
         window.close();
       } else {
         window.location.href = "/";
@@ -44,6 +91,8 @@ function renderPopupCompletionHtml(success: boolean, detail: string): string {
 </html>`;
 }
 
+const CLEAR_STATE_COOKIE = `${STATE_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/api/fitness/google-fit; Max-Age=0`;
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const Route = (createFileRoute as any)("/api/fitness/google-fit/callback")({
   server: {
@@ -52,16 +101,44 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/callback"
         const url = new URL(request.url);
         const errorParam = url.searchParams.get("error");
         const code = url.searchParams.get("code");
+        const receivedState = url.searchParams.get("state");
+        const expectedState = readCookieValue(request, STATE_COOKIE_NAME);
 
         if (errorParam || !code) {
+          const safeErrorCode = errorParam
+            ? errorParam.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64)
+            : "";
           return new Response(
             renderPopupCompletionHtml(
               false,
-              errorParam ? `Google returned: ${errorParam}` : "Missing authorization code.",
+              safeErrorCode
+                ? `Google authorization returned: ${safeErrorCode}`
+                : "Missing authorization code.",
             ),
             {
               status: 400,
-              headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+              headers: {
+                "content-type": "text/html; charset=utf-8",
+                "cache-control": "no-store",
+                "set-cookie": CLEAR_STATE_COOKIE,
+              },
+            },
+          );
+        }
+
+        if (!(await timingSafeStateMatch(expectedState, receivedState))) {
+          return new Response(
+            renderPopupCompletionHtml(
+              false,
+              "Invalid or expired OAuth state. Please restart Google Fit connection.",
+            ),
+            {
+              status: 400,
+              headers: {
+                "content-type": "text/html; charset=utf-8",
+                "cache-control": "no-store",
+                "set-cookie": CLEAR_STATE_COOKIE,
+              },
             },
           );
         }
@@ -75,7 +152,11 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/callback"
             renderPopupCompletionHtml(false, "Google Fit OAuth credentials are not configured."),
             {
               status: 500,
-              headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+              headers: {
+                "content-type": "text/html; charset=utf-8",
+                "cache-control": "no-store",
+                "set-cookie": CLEAR_STATE_COOKIE,
+              },
             },
           );
         }
@@ -91,9 +172,10 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/callback"
               redirect_uri: callbackUrl,
               grant_type: "authorization_code",
             }),
+            signal: AbortSignal.timeout(15_000),
           });
 
-          const tokenData = (await tokenRes.json()) as {
+          const tokenData = (await tokenRes.json().catch(() => ({}))) as {
             access_token?: string;
             expires_in?: number;
             error_description?: string;
@@ -103,20 +185,28 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/callback"
             return new Response(
               renderPopupCompletionHtml(
                 false,
-                tokenData.error_description ?? "Token exchange failed with Google OAuth.",
+                "Token exchange failed with Google OAuth. Please try connecting again.",
               ),
               {
                 status: 400,
                 headers: {
                   "content-type": "text/html; charset=utf-8",
                   "cache-control": "no-store",
+                  "set-cookie": CLEAR_STATE_COOKIE,
                 },
               },
             );
           }
 
-          const maxAge = Math.min(3600, Number(tokenData.expires_in ?? 3500));
-          const cookieHeader = `${COOKIE_NAME}=${encodeURIComponent(tokenData.access_token)}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=${maxAge}`;
+          const maxAge = Math.min(3600, Math.max(60, Number(tokenData.expires_in ?? 3500)));
+          const cookieHeader = `${COOKIE_NAME}=${encodeURIComponent(tokenData.access_token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAge}`;
+
+          const headers = new Headers({
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          headers.append("set-cookie", CLEAR_STATE_COOKIE);
+          headers.append("set-cookie", cookieHeader);
 
           return new Response(
             renderPopupCompletionHtml(
@@ -125,19 +215,21 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/callback"
             ),
             {
               status: 200,
+              headers,
+            },
+          );
+        } catch {
+          return new Response(
+            renderPopupCompletionHtml(false, "Unexpected OAuth callback error. Please try again."),
+            {
+              status: 500,
               headers: {
                 "content-type": "text/html; charset=utf-8",
                 "cache-control": "no-store",
-                "set-cookie": cookieHeader,
+                "set-cookie": CLEAR_STATE_COOKIE,
               },
             },
           );
-        } catch (err) {
-          const message = err instanceof Error ? err.message : "Unexpected OAuth callback error.";
-          return new Response(renderPopupCompletionHtml(false, message), {
-            status: 500,
-            headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
-          });
         }
       },
     },

@@ -71,16 +71,15 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/sync")({
                 startTimeMillis: sevenDaysAgoMs,
                 endTimeMillis: nowMs,
               }),
+              signal: AbortSignal.timeout(15_000),
             },
           );
 
           if (!res.ok) {
-            const detail = await res.text();
             return new Response(
               JSON.stringify({
                 connected: false,
                 error: "Google Fit API returned an error. Please reconnect your account.",
-                detail: detail.slice(0, 240),
               }),
               {
                 status: res.status === 401 ? 401 : 502,
@@ -171,12 +170,26 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/sync")({
         }
       },
 
-      DELETE: async () => {
+      DELETE: async ({ request }: { request: Request }) => {
+        const { verifySameOriginRequest } = await import("@/lib/push-scheduler-engine");
+        if (!verifySameOriginRequest(request)) {
+          return new Response(
+            JSON.stringify({ ok: false, error: "Cross-origin disconnect rejected." }),
+            {
+              status: 403,
+              headers: {
+                "content-type": "application/json; charset=utf-8",
+                "cache-control": "no-store",
+              },
+            },
+          );
+        }
         return new Response(JSON.stringify({ disconnected: true }), {
           status: 200,
           headers: {
             "content-type": "application/json; charset=utf-8",
-            "set-cookie": `${COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0`,
+            "cache-control": "no-store",
+            "set-cookie": `${COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`,
           },
         });
       },

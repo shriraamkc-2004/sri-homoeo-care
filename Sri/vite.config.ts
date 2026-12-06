@@ -20,10 +20,10 @@ export default defineConfig({
       },
     },
     optimizeDeps: {
-      exclude: ["pg", "pg-native", "pg-pool", "pg-protocol"],
+      exclude: ["pg", "pg-native", "pg-pool", "pg-protocol", "firebase-admin"],
     },
     ssr: {
-      external: ["pg", "pg-native"],
+      external: ["pg", "pg-native", "firebase-admin", "node-domexception", "worker_threads"],
     },
   },
   tanstackStart: {

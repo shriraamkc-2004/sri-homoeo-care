@@ -827,12 +827,11 @@ export function PatientDashboard({
           latestPrescriptionPair={patientPrescriptions[0]}
           latestDocument={patientDocuments[0]}
           nextAppointmentToken={upcomingSlots[0]?.token}
-          onLogUrgentSymptom={(summary) =>
-            setIncomingUrgentObservation({
-              id: `urgent-${Date.now()}`,
-              text: summary,
-            })
-          }
+          onLogUrgentSymptom={(summary) => {
+            toast.info("Urgent Symptom Noted", {
+              description: `${summary} — Book an immediate slot or reach Dr. Sriindhuja C via Clinic WhatsApp Desk.`,
+            });
+          }}
         />
 
         {/* ==================== 1A-2. INSTANT QR ARRIVAL CHECK-IN & DIGITAL QUEUE ==================== */}

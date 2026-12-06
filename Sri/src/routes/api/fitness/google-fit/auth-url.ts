@@ -1,5 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+const STATE_COOKIE_NAME = "shc_gfit_oauth_state";
+
 const GOOGLE_FIT_SCOPES = [
   "https://www.googleapis.com/auth/fitness.activity.read",
   "https://www.googleapis.com/auth/fitness.sleep.read",
@@ -43,6 +45,11 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/auth-url"
           );
         }
 
+        // Issue a cryptographically random OAuth state token bound to an HttpOnly cookie to prevent OAuth CSRF
+        const { randomBytes } = await import("node:crypto");
+        const oauthState = randomBytes(24).toString("base64url");
+        const stateCookie = `${STATE_COOKIE_NAME}=${encodeURIComponent(oauthState)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/api/fitness/google-fit; Max-Age=600`;
+
         const params = new URLSearchParams({
           client_id: clientId,
           redirect_uri: callbackUrl,
@@ -51,6 +58,7 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/auth-url"
           access_type: "offline",
           include_granted_scopes: "true",
           prompt: "consent",
+          state: oauthState,
         });
 
         return new Response(
@@ -64,6 +72,7 @@ export const Route = (createFileRoute as any)("/api/fitness/google-fit/auth-url"
             headers: {
               "content-type": "application/json; charset=utf-8",
               "cache-control": "no-store",
+              "set-cookie": stateCookie,
             },
           },
         );

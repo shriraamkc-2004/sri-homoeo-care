@@ -1,5 +1,12 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { query, testDbConnection } from "@/lib/postgres";
+import { and, eq, sql } from "drizzle-orm";
+import { db, isCloudSqlConfigured } from "../../../src/db/index.ts";
+import {
+  clinicAuthAccounts,
+  clinicPaymentOrders,
+  clinicStateSnapshots,
+} from "../../../src/db/schema.ts";
+import { getOrCreateUser } from "../../../src/db/users.ts";
 import { hashPassword, isHashedPassword, verifyPassword } from "@/lib/security";
 import type { ClinicStoreState, PortalRole, UserAccount } from "@/lib/clinic-store";
 
@@ -7,7 +14,7 @@ import type { ClinicStoreState, PortalRole, UserAccount } from "@/lib/clinic-sto
  * Sri Homoeo Care — Server-Side PostgreSQL Persistence & Auth Session Engine
  *
  * - Persists clinic state, scrypt-hashed auth accounts, and Razorpay payment orders in PostgreSQL
- *   whenever `DATABASE_URL` (or PG*) is configured in `.env`.
+ *   whenever `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, and `SQL_PASSWORD` are configured.
  * - Falls back cleanly to server-side in-memory storage during local preview without DB credentials.
  * - Signs short-lived Bearer tokens with HMAC-SHA256 (`AUTH_SESSION_SECRET` or ephemeral boot secret).
  * - Enforces strict role-based read redaction and write guards so patients never access other
@@ -198,60 +205,15 @@ export function extractBearerSession(request: Request): AuthSessionPayload | nul
 /* PostgreSQL Table Bootstrap + In-Memory Fallback                            */
 /* -------------------------------------------------------------------------- */
 
-let tablesEnsured = false;
 let serverMemorySnapshot: { state: ClinicStoreState; updatedAt: string } | null = null;
 const serverMemoryAccounts = new Map<string, PersistedAuthAccount>();
 
-async function isPostgresReady(): Promise<boolean> {
-  const res = await testDbConnection();
-  return res.success;
-}
-
+/**
+ * Checks whether Cloud SQL runtime credentials are present.
+ * Schema tables are provisioned via Drizzle Kit (`UpdateSchema`), never via runtime DDL.
+ */
 export async function ensureClinicServerTables(): Promise<boolean> {
-  const ready = await isPostgresReady();
-  if (!ready) return false;
-  if (tablesEnsured) return true;
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS clinic_state_snapshots (
-      id TEXT PRIMARY KEY,
-      payload JSONB NOT NULL,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS clinic_auth_accounts (
-      id TEXT PRIMARY KEY,
-      email TEXT UNIQUE NOT NULL,
-      mobile TEXT,
-      full_name TEXT NOT NULL,
-      role TEXT NOT NULL,
-      password_hash TEXT NOT NULL,
-      profile_json JSONB NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS clinic_payment_orders (
-      order_id TEXT PRIMARY KEY,
-      appointment_id TEXT,
-      delivery_id TEXT,
-      user_id TEXT NOT NULL,
-      amount_inr INTEGER NOT NULL,
-      currency TEXT NOT NULL DEFAULT 'INR',
-      status TEXT NOT NULL,
-      payment_id TEXT,
-      mode TEXT NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `);
-
-  tablesEnsured = true;
-  return true;
+  return isCloudSqlConfigured();
 }
 
 function stripUserPassword(user: UserAccount): Omit<UserAccount, "password"> {
@@ -319,35 +281,39 @@ export async function syncSeedAccountsToServer(seedUsers: UserAccount[]): Promis
     }
 
     if (pgReady) {
-      await query(
-        `INSERT INTO clinic_auth_accounts (id, email, mobile, full_name, role, password_hash, profile_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, NOW())
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          user.id,
-          user.email.toLowerCase(),
-          resolvedMobile,
-          user.fullName,
-          user.role,
-          passwordHash,
-          JSON.stringify(safeProfile),
-        ],
-      );
-
-      // Migrate legacy seeded admin mobile (+919840053971) to configured 7845250204 credential automatically
-      if (user.id === "usr-admin-01") {
-        await query(
-          `UPDATE clinic_auth_accounts
-           SET mobile = ?, password_hash = ?, profile_json = ?::jsonb, updated_at = NOW()
-           WHERE id = ? AND mobile = ?`,
-          [
-            resolvedMobile,
+      try {
+        await db
+          .insert(clinicAuthAccounts)
+          .values({
+            id: user.id,
+            email: user.email.toLowerCase(),
+            mobile: resolvedMobile,
+            fullName: user.fullName,
+            role: user.role,
             passwordHash,
-            JSON.stringify(safeProfile),
-            "usr-admin-01",
-            "+919840053971",
-          ],
-        );
+            profileJson: safeProfile,
+            updatedAt: new Date(),
+          })
+          .onConflictDoNothing({ target: clinicAuthAccounts.id });
+
+        if (user.id === "usr-admin-01") {
+          await db
+            .update(clinicAuthAccounts)
+            .set({
+              mobile: resolvedMobile,
+              passwordHash,
+              profileJson: safeProfile,
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(clinicAuthAccounts.id, "usr-admin-01"),
+                eq(clinicAuthAccounts.mobile, "+919840053971"),
+              ),
+            );
+        }
+      } catch (error) {
+        console.error("Seed account sync failed:", error);
       }
     }
   }
@@ -373,37 +339,34 @@ export async function authenticateServerAccount(
   let found: PersistedAuthAccount | null = null;
 
   if (pgReady) {
-    const rows = await query<{
-      id: string;
-      email: string;
-      mobile: string | null;
-      full_name: string;
-      role: PortalRole;
-      password_hash: string;
-      profile_json: Omit<UserAccount, "password">;
-    }>(
-      `SELECT id, email, mobile, full_name, role, password_hash, profile_json
-       FROM clinic_auth_accounts
-       WHERE LOWER(email) = ?
-          OR LOWER(full_name) = ?
-          OR LOWER(COALESCE(profile_json->>'username', '')) = ?
-          OR (? = TRUE AND role = 'admin')
-          OR (LENGTH(?) = 10 AND RIGHT(REGEXP_REPLACE(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 10) = ?)
-       LIMIT 1`,
-      [normalized, normalized, normalized, isAdminUsernameMatch, digits, digits],
-    );
-    const row = rows[0];
-    if (row) {
-      found = {
-        id: row.id,
-        role: row.role,
-        fullName: row.full_name,
-        username: row.profile_json?.username ?? (row.role === "admin" ? adminUsername : undefined),
-        email: row.email,
-        mobile: row.mobile ?? "",
-        passwordHash: row.password_hash,
-        profile: row.profile_json,
-      };
+    try {
+      const rows = await db
+        .select()
+        .from(clinicAuthAccounts)
+        .where(
+          sql`LOWER(${clinicAuthAccounts.email}) = ${normalized}
+            OR LOWER(${clinicAuthAccounts.fullName}) = ${normalized}
+            OR LOWER(COALESCE(${clinicAuthAccounts.profileJson}->>'username', '')) = ${normalized}
+            OR (${isAdminUsernameMatch} = TRUE AND ${clinicAuthAccounts.role} = 'admin')
+            OR (LENGTH(${digits}) = 10 AND RIGHT(REGEXP_REPLACE(COALESCE(${clinicAuthAccounts.mobile}, ''), '[^0-9]', '', 'g'), 10) = ${digits})`,
+        )
+        .limit(1);
+      const row = rows[0];
+      if (row) {
+        const profile = row.profileJson as Omit<UserAccount, "password">;
+        found = {
+          id: row.id,
+          role: row.role as PortalRole,
+          fullName: row.fullName,
+          username: profile?.username ?? (row.role === "admin" ? adminUsername : undefined),
+          email: row.email,
+          mobile: row.mobile ?? "",
+          passwordHash: row.passwordHash,
+          profile,
+        };
+      }
+    } catch (error) {
+      console.error("Database account lookup failed:", error);
     }
   }
 
@@ -481,26 +444,30 @@ export async function registerPatientServerAccount(
   }
 
   if (pgReady) {
-    const existing = await query<{ id: string }>(
-      "SELECT id FROM clinic_auth_accounts WHERE LOWER(email) = ? LIMIT 1",
-      [normalizedEmail],
-    );
-    if (existing.length > 0) {
-      return { ok: false, error: "An account with this email already exists." };
-    }
+    try {
+      const existing = await db
+        .select({ id: clinicAuthAccounts.id })
+        .from(clinicAuthAccounts)
+        .where(sql`LOWER(${clinicAuthAccounts.email}) = ${normalizedEmail}`)
+        .limit(1);
+      if (existing.length > 0) {
+        return { ok: false, error: "An account with this email already exists." };
+      }
 
-    await query(
-      `INSERT INTO clinic_auth_accounts (id, email, mobile, full_name, role, password_hash, profile_json, updated_at)
-       VALUES (?, ?, ?, ?, 'patient', ?, ?::jsonb, NOW())`,
-      [
-        safeUser.id,
-        normalizedEmail,
-        safeUser.mobile,
-        safeUser.fullName,
+      await db.insert(clinicAuthAccounts).values({
+        id: safeUser.id,
+        email: normalizedEmail,
+        mobile: safeUser.mobile,
+        fullName: safeUser.fullName,
+        role: "patient",
         passwordHash,
-        JSON.stringify(safeUser),
-      ],
-    );
+        profileJson: safeUser,
+        updatedAt: new Date(),
+      });
+    } catch (error) {
+      console.error("Database patient registration failed:", error);
+      return { ok: false, error: "Unable to create patient account right now. Please try again." };
+    }
   } else {
     for (const acc of serverMemoryAccounts.values()) {
       if (acc.email.toLowerCase() === normalizedEmail) {
@@ -520,8 +487,6 @@ export async function registerPatientServerAccount(
   };
   serverMemoryAccounts.set(account.id, account);
 
-  // Also add newly registered patient to the canonical clinic_state_snapshots users list
-  // so Doctor/Admin consoles and Web/APK sync immediately reflect the new account.
   try {
     const existingSnap = serverMemorySnapshot;
     if (existingSnap) {
@@ -534,16 +499,18 @@ export async function registerPatientServerAccount(
         await saveClinicSnapshot(nextSnap);
       }
     } else if (pgReady) {
-      const rows = await query<{ payload: ClinicStoreState }>(
-        "SELECT payload FROM clinic_state_snapshots WHERE id = ? LIMIT 1",
-        ["primary"],
-      );
-      if (rows[0]?.payload) {
-        const hasUser = rows[0].payload.users.some((u) => u.id === safeUser.id);
+      const rows = await db
+        .select({ payload: clinicStateSnapshots.payload })
+        .from(clinicStateSnapshots)
+        .where(eq(clinicStateSnapshots.id, "primary"))
+        .limit(1);
+      const snapPayload = rows[0]?.payload as ClinicStoreState | undefined;
+      if (snapPayload) {
+        const hasUser = snapPayload.users.some((u) => u.id === safeUser.id);
         if (!hasUser) {
           await saveClinicSnapshot({
-            ...rows[0].payload,
-            users: [...rows[0].payload.users, { ...safeUser, password: "" }],
+            ...snapPayload,
+            users: [...snapPayload.users, { ...safeUser, password: "" }],
           });
         }
       }
@@ -553,6 +520,160 @@ export async function registerPatientServerAccount(
   }
 
   return { ok: true, account };
+}
+
+/**
+ * Links or registers a Firebase Google Sign-In user in Cloud SQL (`users` + `clinic_auth_accounts`).
+ */
+export async function authenticateOrRegisterFirebaseGoogleUser(
+  firebaseUser: {
+    uid: string;
+    email: string;
+    name?: string | undefined;
+  },
+  seedUsers: UserAccount[],
+): Promise<{ ok: boolean; account?: PersistedAuthAccount; error?: string }> {
+  await syncSeedAccountsToServer(seedUsers);
+  const pgReady = await ensureClinicServerTables();
+  const normalizedEmail = firebaseUser.email.trim().toLowerCase();
+  const displayName = firebaseUser.name?.trim() || normalizedEmail.split("@")[0] || "Clinic User";
+
+  if (pgReady) {
+    try {
+      await getOrCreateUser(firebaseUser.uid, normalizedEmail, displayName, "patient");
+    } catch (error) {
+      console.error("Failed to sync Firebase user to Cloud SQL users table:", error);
+      return { ok: false, error: "Unable to synchronize account profile right now." };
+    }
+  }
+
+  // 1. Check if a clinic account already exists for this Firebase UID or email
+  let found: PersistedAuthAccount | null = null;
+  if (pgReady) {
+    try {
+      const rows = await db
+        .select()
+        .from(clinicAuthAccounts)
+        .where(
+          sql`${clinicAuthAccounts.firebaseUid} = ${firebaseUser.uid}
+            OR LOWER(${clinicAuthAccounts.email}) = ${normalizedEmail}`,
+        )
+        .limit(1);
+      const row = rows[0];
+      if (row) {
+        const profile = row.profileJson as Omit<UserAccount, "password">;
+        found = {
+          id: row.id,
+          role: row.role as PortalRole,
+          fullName: row.fullName,
+          username: profile?.username,
+          email: row.email,
+          mobile: row.mobile ?? "",
+          passwordHash: row.passwordHash,
+          profile,
+        };
+        if (!row.firebaseUid) {
+          await db
+            .update(clinicAuthAccounts)
+            .set({ firebaseUid: firebaseUser.uid, updatedAt: new Date() })
+            .where(eq(clinicAuthAccounts.id, row.id));
+        }
+      }
+    } catch (error) {
+      console.error("Firebase account lookup failed:", error);
+    }
+  }
+
+  if (!found) {
+    for (const acc of serverMemoryAccounts.values()) {
+      if (acc.email.toLowerCase() === normalizedEmail) {
+        found = acc;
+        break;
+      }
+    }
+  }
+
+  if (found) {
+    serverMemoryAccounts.set(found.id, found);
+    return { ok: true, account: found };
+  }
+
+  // 2. Provision a new patient profile linked to this Firebase UID
+  const nowIso = new Date().toISOString();
+  const newUserId = `usr-fb-${firebaseUser.uid.slice(0, 12)}`;
+  const placeholderHash = hashPassword(`Fb#${randomBytes(16).toString("hex")}A1!`);
+  const safeProfile: Omit<UserAccount, "password"> = {
+    id: newUserId,
+    role: "patient",
+    fullName: displayName,
+    dob: "1995-01-01",
+    gender: "Prefer not to say",
+    mobile: "",
+    email: normalizedEmail,
+    preferredLanguage: "en",
+    addresses: [],
+    minorProfiles: [],
+    trustedDevices: [],
+    consents: {
+      termsAcceptedAt: nowIso,
+      privacyAcceptedAt: nowIso,
+      telehealthDisclaimerAt: nowIso,
+      dataProcessingAt: nowIso,
+      marketingOptIn: false,
+      marketingUpdatedAt: nowIso,
+    },
+    notificationPrefs: {
+      whatsapp: true,
+      sms: true,
+      email: true,
+      inApp: true,
+      push: true,
+    },
+    mobileVerified: false,
+    emailVerified: true,
+    noShowCount: 0,
+    createdAt: nowIso,
+  };
+
+  if (pgReady) {
+    try {
+      await db
+        .insert(clinicAuthAccounts)
+        .values({
+          id: newUserId,
+          firebaseUid: firebaseUser.uid,
+          email: normalizedEmail,
+          mobile: "",
+          fullName: displayName,
+          role: "patient",
+          passwordHash: placeholderHash,
+          profileJson: safeProfile,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: clinicAuthAccounts.email,
+          set: {
+            firebaseUid: firebaseUser.uid,
+            updatedAt: new Date(),
+          },
+        });
+    } catch (error) {
+      console.error("Failed to persist Firebase patient account:", error);
+      return { ok: false, error: "Unable to create patient account right now." };
+    }
+  }
+
+  const created: PersistedAuthAccount = {
+    id: newUserId,
+    role: "patient",
+    fullName: displayName,
+    email: normalizedEmail,
+    mobile: "",
+    passwordHash: placeholderHash,
+    profile: safeProfile,
+  };
+  serverMemoryAccounts.set(created.id, created);
+  return { ok: true, account: created };
 }
 
 export async function verifyDoctorPasswordServer(
@@ -577,33 +698,28 @@ export async function changeServerAccountPassword(
   let target: PersistedAuthAccount | null = serverMemoryAccounts.get(userId) ?? null;
 
   if (pgReady) {
-    const rows = await query<{
-      id: string;
-      email: string;
-      mobile: string | null;
-      full_name: string;
-      role: PortalRole;
-      password_hash: string;
-      profile_json: Omit<UserAccount, "password">;
-    }>(
-      `SELECT id, email, mobile, full_name, role, password_hash, profile_json
-       FROM clinic_auth_accounts
-       WHERE id = ?
-       LIMIT 1`,
-      [userId],
-    );
-    const row = rows[0];
-    if (row) {
-      target = {
-        id: row.id,
-        role: row.role,
-        fullName: row.full_name,
-        username: row.profile_json?.username,
-        email: row.email,
-        mobile: row.mobile ?? "",
-        passwordHash: row.password_hash,
-        profile: row.profile_json,
-      };
+    try {
+      const rows = await db
+        .select()
+        .from(clinicAuthAccounts)
+        .where(eq(clinicAuthAccounts.id, userId))
+        .limit(1);
+      const row = rows[0];
+      if (row) {
+        const profile = row.profileJson as Omit<UserAccount, "password">;
+        target = {
+          id: row.id,
+          role: row.role as PortalRole,
+          fullName: row.fullName,
+          username: profile?.username,
+          email: row.email,
+          mobile: row.mobile ?? "",
+          passwordHash: row.passwordHash,
+          profile,
+        };
+      }
+    } catch (error) {
+      console.error("Database account lookup failed:", error);
     }
   }
 
@@ -647,10 +763,15 @@ export async function changeServerAccountPassword(
   serverMemoryAccounts.set(userId, updated);
 
   if (pgReady) {
-    await query(
-      `UPDATE clinic_auth_accounts SET password_hash = ?, updated_at = NOW() WHERE id = ?`,
-      [nextHash, userId],
-    );
+    try {
+      await db
+        .update(clinicAuthAccounts)
+        .set({ passwordHash: nextHash, updatedAt: new Date() })
+        .where(eq(clinicAuthAccounts.id, userId));
+    } catch (error) {
+      console.error("Password update failed:", error);
+      return { ok: false, error: "Unable to save updated password right now." };
+    }
   }
 
   return { ok: true };
@@ -670,34 +791,31 @@ export async function resetServerAccountPasswordByIdentifier(
   let target: PersistedAuthAccount | null = null;
 
   if (pgReady) {
-    const rows = await query<{
-      id: string;
-      email: string;
-      mobile: string | null;
-      full_name: string;
-      role: PortalRole;
-      password_hash: string;
-      profile_json: Omit<UserAccount, "password">;
-    }>(
-      `SELECT id, email, mobile, full_name, role, password_hash, profile_json
-       FROM clinic_auth_accounts
-       WHERE LOWER(email) = ?
-          OR (LENGTH(?) = 10 AND RIGHT(REGEXP_REPLACE(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 10) = ?)
-       LIMIT 1`,
-      [normalized, digits, digits],
-    );
-    const row = rows[0];
-    if (row) {
-      target = {
-        id: row.id,
-        role: row.role,
-        fullName: row.full_name,
-        username: row.profile_json?.username,
-        email: row.email,
-        mobile: row.mobile ?? "",
-        passwordHash: row.password_hash,
-        profile: row.profile_json,
-      };
+    try {
+      const rows = await db
+        .select()
+        .from(clinicAuthAccounts)
+        .where(
+          sql`LOWER(${clinicAuthAccounts.email}) = ${normalized}
+            OR (LENGTH(${digits}) = 10 AND RIGHT(REGEXP_REPLACE(COALESCE(${clinicAuthAccounts.mobile}, ''), '[^0-9]', '', 'g'), 10) = ${digits})`,
+        )
+        .limit(1);
+      const row = rows[0];
+      if (row) {
+        const profile = row.profileJson as Omit<UserAccount, "password">;
+        target = {
+          id: row.id,
+          role: row.role as PortalRole,
+          fullName: row.fullName,
+          username: profile?.username,
+          email: row.email,
+          mobile: row.mobile ?? "",
+          passwordHash: row.passwordHash,
+          profile,
+        };
+      }
+    } catch (error) {
+      console.error("Recovery account lookup failed:", error);
     }
   }
 
@@ -747,17 +865,22 @@ export async function resetServerAccountPasswordByIdentifier(
   });
 
   if (pgReady) {
-    await query(
-      `UPDATE clinic_auth_accounts SET password_hash = ?, updated_at = NOW() WHERE id = ?`,
-      [nextHash, target.id],
-    );
+    try {
+      await db
+        .update(clinicAuthAccounts)
+        .set({ passwordHash: nextHash, updatedAt: new Date() })
+        .where(eq(clinicAuthAccounts.id, target.id));
+    } catch (error) {
+      console.error("Recovery password update failed:", error);
+      return { ok: false, error: "Unable to save new password right now." };
+    }
   }
 
   return { ok: true };
 }
 
 /* -------------------------------------------------------------------------- */
-/* Clinic Workspace Snapshot Persistence (PostgreSQL + Server Memory)         */
+/* Clinic Workspace Snapshot Persistence (Cloud SQL + Server Memory)          */
 /* -------------------------------------------------------------------------- */
 
 export async function loadClinicSnapshot(defaultStateFactory: () => ClinicStoreState): Promise<{
@@ -767,29 +890,41 @@ export async function loadClinicSnapshot(defaultStateFactory: () => ClinicStoreS
 }> {
   const pgReady = await ensureClinicServerTables();
   if (pgReady) {
-    const rows = await query<{ payload: ClinicStoreState; updated_at: string }>(
-      "SELECT payload, updated_at FROM clinic_state_snapshots WHERE id = ? LIMIT 1",
-      ["primary"],
-    );
-    if (rows[0]?.payload) {
-      const updatedAt =
-        typeof rows[0].updated_at === "string"
-          ? rows[0].updated_at
-          : new Date(rows[0].updated_at).toISOString();
-      serverMemorySnapshot = { state: rows[0].payload, updatedAt };
-      return { state: rows[0].payload, persistence: "postgresql", updatedAt };
-    }
+    try {
+      const rows = await db
+        .select({
+          payload: clinicStateSnapshots.payload,
+          updatedAt: clinicStateSnapshots.updatedAt,
+        })
+        .from(clinicStateSnapshots)
+        .where(eq(clinicStateSnapshots.id, "primary"))
+        .limit(1);
+      if (rows[0]?.payload) {
+        const snapState = rows[0].payload as ClinicStoreState;
+        const updatedAt =
+          rows[0].updatedAt instanceof Date
+            ? rows[0].updatedAt.toISOString()
+            : String(rows[0].updatedAt);
+        serverMemorySnapshot = { state: snapState, updatedAt };
+        return { state: snapState, persistence: "postgresql", updatedAt };
+      }
 
-    const initial = defaultStateFactory();
-    const nowIso = new Date().toISOString();
-    await query(
-      `INSERT INTO clinic_state_snapshots (id, payload, updated_at)
-       VALUES (?, ?::jsonb, NOW())
-       ON CONFLICT (id) DO NOTHING`,
-      ["primary", JSON.stringify(initial)],
-    );
-    serverMemorySnapshot = { state: initial, updatedAt: nowIso };
-    return { state: initial, persistence: "postgresql", updatedAt: nowIso };
+      const initial = defaultStateFactory();
+      const nowIso = new Date().toISOString();
+      await db
+        .insert(clinicStateSnapshots)
+        .values({
+          id: "primary",
+          payload: initial,
+          updatedAt: new Date(),
+        })
+        .onConflictDoNothing({ target: clinicStateSnapshots.id });
+      serverMemorySnapshot = { state: initial, updatedAt: nowIso };
+      return { state: initial, persistence: "postgresql", updatedAt: nowIso };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.warn("Clinic snapshot read fell back to memory cache:", msg);
+    }
   }
 
   if (!serverMemorySnapshot) {
@@ -813,13 +948,26 @@ export async function saveClinicSnapshot(
 
   const pgReady = await ensureClinicServerTables();
   if (pgReady) {
-    await query(
-      `INSERT INTO clinic_state_snapshots (id, payload, updated_at)
-       VALUES (?, ?::jsonb, NOW())
-       ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-      ["primary", JSON.stringify(nextState)],
-    );
-    return { persistence: "postgresql", updatedAt: nowIso };
+    try {
+      await db
+        .insert(clinicStateSnapshots)
+        .values({
+          id: "primary",
+          payload: nextState,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: clinicStateSnapshots.id,
+          set: {
+            payload: nextState,
+            updatedAt: new Date(),
+          },
+        });
+      return { persistence: "postgresql", updatedAt: nowIso };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.warn("Clinic snapshot save fell back to memory cache:", msg);
+    }
   }
 
   return { persistence: "memory", updatedAt: nowIso };
@@ -1343,6 +1491,20 @@ export function mergeClinicStateForSession(
 /* Payment Order Persistence Helper (Razorpay + PostgreSQL)                   */
 /* -------------------------------------------------------------------------- */
 
+export interface ServerPaymentOrderRecord {
+  orderId: string;
+  appointmentId?: string | undefined;
+  deliveryId?: string | undefined;
+  userId: string;
+  amountInr: number;
+  status: string;
+  paymentId?: string | undefined;
+  mode: string;
+  updatedAt: string;
+}
+
+const paymentOrderCache = new Map<string, ServerPaymentOrderRecord>();
+
 export async function recordPaymentOrderServer(order: {
   orderId: string;
   appointmentId?: string | undefined;
@@ -1353,21 +1515,88 @@ export async function recordPaymentOrderServer(order: {
   paymentId?: string | undefined;
   mode: string;
 }): Promise<void> {
+  const existing = paymentOrderCache.get(order.orderId);
+  paymentOrderCache.set(order.orderId, {
+    orderId: order.orderId,
+    appointmentId: order.appointmentId ?? existing?.appointmentId,
+    deliveryId: order.deliveryId ?? existing?.deliveryId,
+    userId: order.userId,
+    amountInr: order.amountInr,
+    status: order.status,
+    paymentId: order.paymentId ?? existing?.paymentId,
+    mode: order.mode,
+    updatedAt: new Date().toISOString(),
+  });
+  if (paymentOrderCache.size > 500) {
+    const oldestKey = paymentOrderCache.keys().next().value;
+    if (oldestKey) paymentOrderCache.delete(oldestKey);
+  }
+
   const pgReady = await ensureClinicServerTables();
   if (!pgReady) return;
-  await query(
-    `INSERT INTO clinic_payment_orders (order_id, appointment_id, delivery_id, user_id, amount_inr, currency, status, payment_id, mode, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'INR', ?, ?, ?, NOW())
-     ON CONFLICT (order_id) DO UPDATE SET status = EXCLUDED.status, payment_id = COALESCE(EXCLUDED.payment_id, clinic_payment_orders.payment_id), updated_at = NOW()`,
-    [
-      order.orderId,
-      order.appointmentId ?? null,
-      order.deliveryId ?? null,
-      order.userId,
-      order.amountInr,
-      order.status,
-      order.paymentId ?? null,
-      order.mode,
-    ],
-  );
+  try {
+    await db
+      .insert(clinicPaymentOrders)
+      .values({
+        orderId: order.orderId,
+        appointmentId: order.appointmentId ?? null,
+        deliveryId: order.deliveryId ?? null,
+        userId: order.userId,
+        amountInr: order.amountInr,
+        currency: "INR",
+        status: order.status,
+        paymentId: order.paymentId ?? null,
+        mode: order.mode,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: clinicPaymentOrders.orderId,
+        set: {
+          status: order.status,
+          ...(order.paymentId ? { paymentId: order.paymentId } : {}),
+          updatedAt: new Date(),
+        },
+      });
+  } catch (error) {
+    console.error("Failed to record payment order in Cloud SQL:", error);
+  }
+}
+
+export async function getPaymentOrderServer(
+  orderId: string,
+): Promise<ServerPaymentOrderRecord | null> {
+  const cached = paymentOrderCache.get(orderId);
+  if (cached) return cached;
+
+  const pgReady = await ensureClinicServerTables();
+  if (!pgReady) return null;
+
+  try {
+    const rows = await db
+      .select()
+      .from(clinicPaymentOrders)
+      .where(eq(clinicPaymentOrders.orderId, orderId))
+      .limit(1);
+
+    const row = rows[0];
+    if (!row) return null;
+
+    const record: ServerPaymentOrderRecord = {
+      orderId: row.orderId,
+      appointmentId: row.appointmentId ?? undefined,
+      deliveryId: row.deliveryId ?? undefined,
+      userId: row.userId,
+      amountInr: Number(row.amountInr),
+      status: row.status,
+      paymentId: row.paymentId ?? undefined,
+      mode: row.mode,
+      updatedAt:
+        row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt),
+    };
+    paymentOrderCache.set(orderId, record);
+    return record;
+  } catch (error) {
+    console.error("Failed to load payment order from Cloud SQL:", error);
+    return null;
+  }
 }

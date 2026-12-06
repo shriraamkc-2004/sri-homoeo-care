@@ -1,10 +1,20 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
+import { CircuitBreaker, IdempotencyCache } from "@/lib/resilience";
 
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
 };
+
+const razorpayBreaker = new CircuitBreaker("razorpay-orders", {
+  failureThreshold: 5,
+  resetTimeoutMs: 30_000,
+});
+const orderIdempotencyCache = new IdempotencyCache<Record<string, unknown>>({
+  maxEntries: 500,
+  defaultTtlMs: 10 * 60_000,
+});
 
 const PaymentActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -39,6 +49,7 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
           JSON.stringify({
             ok: true,
             configured: cfg.configured,
+            keyMode: cfg.keyMode,
             // Only the publishable Key ID is returned for Razorpay Checkout; Key Secret NEVER leaves server
             keyId: cfg.configured ? cfg.keyId : null,
             currency: "INR",
@@ -53,11 +64,13 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
           { createHmac, timingSafeEqual },
           { verifySameOriginRequest },
           { getServerIntegrationConfig },
-          { extractBearerSession, recordPaymentOrderServer },
+          { checkRateLimit },
+          { extractBearerSession, getPaymentOrderServer, recordPaymentOrderServer },
         ] = await Promise.all([
           import("node:crypto"),
           import("@/lib/push-scheduler-engine"),
           import("@/lib/env-config"),
+          import("@/lib/rate-limit"),
           import("@/lib/server-clinic-db"),
         ]);
 
@@ -98,6 +111,18 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
           );
         }
         const userId = session.userId;
+
+        const limitCheck = checkRateLimit(`razorpay:${userId}:${parsed.data.action}`, 20, 60_000);
+        if (!limitCheck.allowed) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error: `Too many payment requests. Please retry in ${limitCheck.retryAfterSec}s.`,
+            }),
+            { status: 429, headers: JSON_HEADERS },
+          );
+        }
+
         const cfg = getServerIntegrationConfig().payments;
 
         if (parsed.data.action === "create_order") {
@@ -111,28 +136,47 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
             token,
           } = parsed.data;
 
+          // Honor Idempotency-Key header so retried/double-clicked requests return the same order
+          const rawIdemKey = request.headers.get("idempotency-key")?.trim();
+          const scopedIdemKey =
+            rawIdemKey && rawIdemKey.length >= 6 && rawIdemKey.length <= 128
+              ? `${userId}:${rawIdemKey}`
+              : null;
+          if (scopedIdemKey) {
+            const cachedOrder = orderIdempotencyCache.get(scopedIdemKey);
+            if (cachedOrder) {
+              return new Response(JSON.stringify({ ...cachedOrder, idempotentReplay: true }), {
+                status: 200,
+                headers: { ...JSON_HEADERS, "X-Idempotent-Replay": "true" },
+              });
+            }
+          }
+
           // Live Razorpay Orders API when RAZORPAY_KEY_ID + RAZORPAY_KEY_SECRET are configured
           if (cfg.configured && cfg.keyId && cfg.keySecret) {
             try {
               const auth = `Basic ${Buffer.from(`${cfg.keyId}:${cfg.keySecret}`).toString("base64")}`;
-              const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
-                method: "POST",
-                headers: {
-                  Authorization: auth,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  amount: amountInr * 100, // paise
-                  currency: "INR",
-                  receipt: referenceId.slice(0, 40),
-                  notes: {
-                    clinic: "Sri Homoeo Care",
-                    category,
-                    patientName,
-                    token,
+              const rzpRes = await razorpayBreaker.execute(() =>
+                fetch("https://api.razorpay.com/v1/orders", {
+                  method: "POST",
+                  headers: {
+                    Authorization: auth,
+                    "Content-Type": "application/json",
                   },
+                  body: JSON.stringify({
+                    amount: amountInr * 100, // paise (minimum 100 paise enforced by schema min(1))
+                    currency: "INR",
+                    receipt: referenceId.slice(0, 40),
+                    notes: {
+                      clinic: "Sri Homoeo Care",
+                      category,
+                      patientName,
+                      token,
+                    },
+                  }),
+                  signal: AbortSignal.timeout(15_000),
                 }),
-              });
+              );
 
               const orderData = (await rzpRes.json().catch(() => ({}))) as {
                 id?: string;
@@ -142,15 +186,17 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
               };
 
               if (!rzpRes.ok || !orderData.id) {
+                const isAuthError = rzpRes.status === 401;
                 return new Response(
                   JSON.stringify({
                     ok: false,
                     mode: "provider_error",
-                    error:
-                      orderData.error?.description ??
-                      `Razorpay order creation failed (HTTP ${rzpRes.status}).`,
+                    error: isAuthError
+                      ? "Razorpay authentication failed. Verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET on the server."
+                      : (orderData.error?.description ??
+                        `Razorpay order creation failed (HTTP ${rzpRes.status}).`),
                   }),
-                  { status: 502, headers: JSON_HEADERS },
+                  { status: isAuthError ? 401 : 502, headers: JSON_HEADERS },
                 );
               }
 
@@ -164,18 +210,27 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
                 mode: "live_provider",
               });
 
-              return new Response(
-                JSON.stringify({
-                  ok: true,
-                  mode: "live_provider",
-                  keyId: cfg.keyId,
-                  orderId: orderData.id,
-                  amountPaise: orderData.amount ?? amountInr * 100,
-                  amountInr,
-                  currency: orderData.currency ?? "INR",
-                }),
-                { status: 200, headers: JSON_HEADERS },
-              );
+              const amountPaise = orderData.amount ?? amountInr * 100;
+              const responseBody = {
+                ok: true,
+                mode: "live_provider",
+                keyMode: cfg.keyMode,
+                keyId: cfg.keyId,
+                orderId: orderData.id,
+                order_id: orderData.id,
+                amount: amountPaise,
+                amountPaise,
+                amountInr,
+                currency: orderData.currency ?? "INR",
+              };
+              if (scopedIdemKey) {
+                orderIdempotencyCache.set(scopedIdemKey, responseBody);
+              }
+
+              return new Response(JSON.stringify(responseBody), {
+                status: 200,
+                headers: JSON_HEADERS,
+              });
             } catch (err) {
               return new Response(
                 JSON.stringify({
@@ -200,20 +255,26 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
             mode: "provider_pending",
           });
 
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              mode: "provider_pending",
-              keyId: null,
-              orderId: pendingOrderId,
-              amountPaise: amountInr * 100,
-              amountInr,
-              currency: "INR",
-              message:
-                "Razorpay keys (RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET) are not configured in server .env yet.",
-            }),
-            { status: 200, headers: JSON_HEADERS },
-          );
+          const pendingBody = {
+            ok: true,
+            mode: "provider_pending",
+            keyMode: "unconfigured",
+            keyId: null,
+            orderId: pendingOrderId,
+            amountPaise: amountInr * 100,
+            amountInr,
+            currency: "INR",
+            message:
+              "Razorpay keys (RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET) are not configured in server .env yet.",
+          };
+          if (scopedIdemKey) {
+            orderIdempotencyCache.set(scopedIdemKey, pendingBody);
+          }
+
+          return new Response(JSON.stringify(pendingBody), {
+            status: 200,
+            headers: JSON_HEADERS,
+          });
         }
 
         // Action: verify_payment — HMAC-SHA256 verification using RAZORPAY_KEY_SECRET
@@ -227,6 +288,31 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
             }),
             { status: 503, headers: JSON_HEADERS },
           );
+        }
+
+        const recordedOrder = await getPaymentOrderServer(orderId);
+        if (recordedOrder) {
+          const isStaff = session.role === "admin" || session.role === "doctor";
+          if (!isStaff && recordedOrder.userId !== userId) {
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                verified: false,
+                error: "Payment order does not belong to the authenticated patient.",
+              }),
+              { status: 403, headers: JSON_HEADERS },
+            );
+          }
+          if (recordedOrder.amountInr !== amountInr) {
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                verified: false,
+                error: "Payment amount mismatch against recorded Razorpay order.",
+              }),
+              { status: 400, headers: JSON_HEADERS },
+            );
+          }
         }
 
         const expectedSig = createHmac("sha256", cfg.keySecret)
@@ -251,10 +337,10 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
 
         await recordPaymentOrderServer({
           orderId,
-          appointmentId,
-          deliveryId,
-          userId,
-          amountInr,
+          appointmentId: recordedOrder?.appointmentId ?? appointmentId,
+          deliveryId: recordedOrder?.deliveryId ?? deliveryId,
+          userId: recordedOrder?.userId ?? userId,
+          amountInr: recordedOrder?.amountInr ?? amountInr,
           status: "verified_paid",
           paymentId,
           mode: "live_provider",

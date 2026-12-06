@@ -108,6 +108,52 @@ export async function serverLogin(
   }
 }
 
+export async function serverLoginWithFirebaseGoogle(
+  idToken: string,
+  rememberMe = true,
+): Promise<ServerAuthResult> {
+  if (typeof window === "undefined") {
+    return { ok: false, networkError: true };
+  }
+  try {
+    const res = await fetch("/api/auth/session", {
+      method: "POST",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: buildHeaders(true),
+      body: JSON.stringify({
+        action: "firebase_google",
+        idToken,
+        rememberMe,
+      }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      token?: string;
+      user?: UserAccount;
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok || !payload.token || !payload.user) {
+      return {
+        ok: false,
+        status: res.status,
+        error: payload.error ?? "Google sign-in verification failed.",
+      };
+    }
+
+    setServerSessionToken(payload.token);
+    return {
+      ok: true,
+      status: res.status,
+      token: payload.token,
+      user: payload.user,
+    };
+  } catch {
+    return { ok: false, networkError: true };
+  }
+}
+
 export async function serverLogout(): Promise<void> {
   if (typeof window === "undefined") return;
   try {

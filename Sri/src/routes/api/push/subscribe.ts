@@ -78,45 +78,6 @@ export const Route = (createFileRoute as any)("/api/push/subscribe")({
           import("@/lib/server-clinic-db"),
         ]);
 
-        let rawBody: unknown;
-        try {
-          rawBody = await request.json();
-        } catch {
-          return new Response(JSON.stringify({ ok: false, error: "Invalid JSON payload." }), {
-            status: 400,
-            headers: JSON_HEADERS,
-          });
-        }
-
-        if (
-          rawBody &&
-          typeof rawBody === "object" &&
-          "fcmToken" in rawBody &&
-          typeof (rawBody as { fcmToken?: unknown }).fcmToken === "string"
-        ) {
-          const fcmObj = rawBody as {
-            fcmToken: string;
-            platform?: string;
-            appVersionName?: string;
-            appVersionCode?: number;
-            topics?: string[];
-          };
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              channel: "fcm_android",
-              fcmTokenRegistered: true,
-              platform: fcmObj.platform ?? "android",
-              appVersionName: fcmObj.appVersionName ?? "2.2.0",
-              appVersionCode: fcmObj.appVersionCode ?? 9,
-              topics: Array.isArray(fcmObj.topics)
-                ? fcmObj.topics
-                : ["sri_app_updates", "sri_clinical_announcements"],
-            }),
-            { status: 200, headers: JSON_HEADERS },
-          );
-        }
-
         if (!verifySameOriginRequest(request)) {
           return new Response(
             JSON.stringify({ ok: false, error: "Cross-origin push registration rejected." }),
@@ -130,6 +91,45 @@ export const Route = (createFileRoute as any)("/api/push/subscribe")({
             status: 401,
             headers: JSON_HEADERS,
           });
+        }
+
+        let rawBody: unknown;
+        try {
+          rawBody = await request.json();
+        } catch {
+          return new Response(JSON.stringify({ ok: false, error: "Invalid JSON payload." }), {
+            status: 400,
+            headers: JSON_HEADERS,
+          });
+        }
+
+        if (rawBody && typeof rawBody === "object" && "fcmToken" in rawBody) {
+          const FcmPayloadSchema = z.object({
+            fcmToken: z.string().trim().min(20).max(512),
+            platform: z.enum(["android", "ios", "web"]).optional().default("android"),
+            appVersionName: z.string().trim().max(32).optional().default("2.2.0"),
+            appVersionCode: z.number().int().min(1).max(10000).optional().default(9),
+            topics: z.array(z.string().trim().min(2).max(64)).max(10).optional(),
+          });
+          const fcmParsed = FcmPayloadSchema.safeParse(rawBody);
+          if (!fcmParsed.success) {
+            return new Response(
+              JSON.stringify({ ok: false, error: "Invalid FCM registration payload." }),
+              { status: 400, headers: JSON_HEADERS },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              channel: "fcm_android",
+              fcmTokenRegistered: true,
+              platform: fcmParsed.data.platform,
+              appVersionName: fcmParsed.data.appVersionName,
+              appVersionCode: fcmParsed.data.appVersionCode,
+              topics: fcmParsed.data.topics ?? ["sri_app_updates", "sri_clinical_announcements"],
+            }),
+            { status: 200, headers: JSON_HEADERS },
+          );
         }
 
         const parsed = SubscribeBodySchema.safeParse(rawBody);

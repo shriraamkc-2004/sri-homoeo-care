@@ -6,6 +6,11 @@ const JSON_HEADERS = {
   "cache-control": "no-store",
 };
 
+function normalizeLast10Digits(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
 const BookingSmsSchema = z.object({
   appointmentId: z
     .string()
@@ -37,13 +42,17 @@ export const Route = (createFileRoute as any)("/api/notifications/sms-booking-co
         const [
           { verifySameOriginRequest },
           { sendBookingConfirmationSms },
-          { extractBearerSession },
+          { extractBearerSession, loadClinicSnapshot },
+          { clinicActions },
           { checkRateLimit },
+          { logAuditEvent },
         ] = await Promise.all([
           import("@/lib/push-scheduler-engine"),
           import("@/lib/sms-notification-service"),
           import("@/lib/server-clinic-db"),
+          import("@/lib/clinic-store"),
           import("@/lib/rate-limit"),
+          import("@/lib/audit-logger"),
         ]);
 
         if (!verifySameOriginRequest(request)) {
@@ -92,6 +101,35 @@ export const Route = (createFileRoute as any)("/api/notifications/sms-booking-co
             }),
             { status: 400, headers: JSON_HEADERS },
           );
+        }
+
+        // Prevent arbitrary recipient SMS abuse by verifying patient ownership on the server
+        if (session.role === "patient") {
+          const snapshot = await loadClinicSnapshot(() => clinicActions.getState());
+          const ownUser = snapshot.state.users.find((u) => u.id === session.userId);
+          const requestedDigits = normalizeLast10Digits(parsed.data.patientMobile);
+          const ownDigits = ownUser?.mobile ? normalizeLast10Digits(ownUser.mobile) : "";
+          const ownsAppointment = snapshot.state.appointments.some(
+            (a) => a.id === parsed.data.appointmentId && a.patientUserId === session.userId,
+          );
+
+          if (!requestedDigits || requestedDigits !== ownDigits || !ownsAppointment) {
+            logAuditEvent({
+              category: "dispatch",
+              action: "sms_booking_confirmation_forbidden",
+              actor: { id: session.userId, role: session.role },
+              status: "denied",
+              resource: { type: "appointment", id: parsed.data.appointmentId },
+            });
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                error:
+                  "Forbidden: booking confirmation SMS can only be sent to your own registered mobile number.",
+              }),
+              { status: 403, headers: JSON_HEADERS },
+            );
+          }
         }
 
         const result = await sendBookingConfirmationSms(parsed.data);

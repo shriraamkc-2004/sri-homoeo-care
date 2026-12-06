@@ -17,8 +17,15 @@
     "rolldown": "1.2.1"
   },
   "dependencies": {
+    "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",
+    "dotenv": "^18.0.10",
+    "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
+    "firebase": "^13.4.0",
+    "firebase-admin": "^14.5.1",
     "jsqr": "^1.4.0",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4"
   }
 }

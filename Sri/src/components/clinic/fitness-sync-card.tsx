@@ -115,8 +115,7 @@ export function FitnessSyncCard({ userId, locale, onMergeSyncedTrends }: Fitness
   // Listen for OAuth popup completion via postMessage
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      const origin = event.origin;
-      if (!origin.endsWith(".run.app") && !origin.includes("localhost")) {
+      if (event.origin !== window.location.origin) {
         return;
       }
       if (event.data?.type === "GOOGLE_FIT_OAUTH_SUCCESS") {

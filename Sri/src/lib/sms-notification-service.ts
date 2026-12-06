@@ -80,7 +80,8 @@ export interface SmsProviderPublicStatus {
   provider: string;
   senderId: string;
   reminderLeadMinutes: number;
-  gatewayMode: "twilio_rest" | "fast2sms_api" | "msg91_api" | "http_gateway" | "env_pending";
+  gatewayMode:
+    "twilio_rest" | "fast2sms_api" | "msg91_api" | "2factor_api" | "http_gateway" | "env_pending";
   emailOtp: {
     configured: boolean;
     provider: string;
@@ -234,6 +235,8 @@ export function getSmsProviderPublicStatus(): SmsProviderPublicStatus {
     gatewayMode = "fast2sms_api";
   } else if (normalizedProvider === "msg91" && apiKey) {
     gatewayMode = "msg91_api";
+  } else if ((normalizedProvider === "2factor" || normalizedProvider === "2factor.in") && apiKey) {
+    gatewayMode = "2factor_api";
   } else if (apiUrl && apiKey) {
     gatewayMode = "http_gateway";
   }
@@ -257,7 +260,7 @@ export function getSmsProviderPublicStatus(): SmsProviderPublicStatus {
       SMS_PROVIDER_API_URL: Boolean(apiUrl),
       MSG91_OTP_TEMPLATE_ID: Boolean(msg91OtpTemplateId),
       EMAIL_PROVIDER_API_KEY: Boolean(config.email.apiKey),
-      EMAIL_FROM: Boolean(process.env["EMAIL_FROM"]?.trim()),
+      EMAIL_FROM: Boolean(process.env["EMAIL_FROM"]?.trim() || process.env["RESEND_FROM"]?.trim()),
     },
     supportedEvents: [
       "auth_otp",
@@ -347,7 +350,8 @@ async function sendViaConfiguredSmsProvider(params: {
   fallbackPrefix: string;
 }): Promise<RawSmsTransportResult> {
   const config = getServerIntegrationConfig();
-  const { provider, apiUrl, accountSid, senderId, apiKey, msg91OtpTemplateId } = config.sms;
+  const { provider, apiUrl, accountSid, senderId, apiKey, fast2smsOtpRoute, msg91OtpTemplateId } =
+    config.sms;
   const normalizedProvider = provider?.toLowerCase();
 
   // 1. Native Twilio REST API
@@ -368,6 +372,7 @@ async function sendViaConfiguredSmsProvider(params: {
           "Content-Type": "application/x-www-form-urlencoded",
         },
         body: formBody.toString(),
+        signal: AbortSignal.timeout(12_000),
       });
       const data = (await response.json().catch(() => ({}))) as { sid?: string; message?: string };
       if (!response.ok) {
@@ -426,18 +431,21 @@ async function sendViaConfiguredSmsProvider(params: {
         };
       }
 
-      const fast2smsBody = params.otpCode
-        ? {
-            route: "otp",
-            variables_values: params.otpCode,
-            numbers,
-          }
-        : {
-            route: "q",
-            message: params.message,
-            language: "english",
-            numbers,
-          };
+      const fast2smsBody =
+        params.otpCode && fast2smsOtpRoute === "otp"
+          ? {
+              route: "otp",
+              variables_values: params.otpCode,
+              flash: "0",
+              numbers,
+            }
+          : {
+              route: "q",
+              message: params.message,
+              language: "english",
+              flash: "0",
+              numbers,
+            };
 
       const response = await fetch(endpoint, {
         method: "POST",
@@ -446,6 +454,7 @@ async function sendViaConfiguredSmsProvider(params: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(fast2smsBody),
+        signal: AbortSignal.timeout(12_000),
       });
       const data = (await response.json().catch(() => ({}))) as {
         return?: boolean;
@@ -527,6 +536,7 @@ async function sendViaConfiguredSmsProvider(params: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payloadBody),
+        signal: AbortSignal.timeout(12_000),
       });
       const data = (await response.json().catch(() => ({}))) as {
         type?: string;
@@ -562,6 +572,78 @@ async function sendViaConfiguredSmsProvider(params: {
     }
   }
 
+  // 3b. Native 2Factor.in (India — Custom OTP SMS + Transactional SMS API v1)
+  if ((normalizedProvider === "2factor" || normalizedProvider === "2factor.in") && apiKey) {
+    const mobileDigits = params.recipientE164.replace(/\D/g, "");
+    const tenDigitMobile = mobileDigits.slice(-10);
+    if (tenDigitMobile.length < 10) {
+      return {
+        ok: false,
+        delivered: false,
+        mode: "provider_error",
+        provider: "2factor",
+        messageId: `SMS-ERR-${Date.now()}`,
+        error: "2Factor.in requires a valid 10-digit Indian mobile number.",
+      };
+    }
+
+    try {
+      let response: Response;
+      if (params.otpCode) {
+        const otpTemplate = process.env["TWOFACTOR_OTP_TEMPLATE"]?.trim();
+        const templateSegment = otpTemplate ? `/${encodeURIComponent(otpTemplate)}` : "";
+        const endpoint = `https://2factor.in/API/V1/${encodeURIComponent(apiKey)}/SMS/${encodeURIComponent(params.recipientE164)}/${encodeURIComponent(params.otpCode)}${templateSegment}`;
+        response = await fetch(endpoint, {
+          method: "GET",
+          signal: AbortSignal.timeout(12_000),
+        });
+      } else {
+        const endpoint = `https://2factor.in/API/V1/${encodeURIComponent(apiKey)}/ADDON_SERVICES/SEND/TSMS`;
+        response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            From: senderId,
+            To: tenDigitMobile,
+            Msg: params.message,
+          }),
+          signal: AbortSignal.timeout(12_000),
+        });
+      }
+
+      const data = (await response.json().catch(() => ({}))) as {
+        Status?: string;
+        Details?: string;
+      };
+      if (!response.ok || data.Status?.toLowerCase() !== "success") {
+        return {
+          ok: false,
+          delivered: false,
+          mode: "provider_error",
+          provider: "2factor",
+          messageId: `SMS-ERR-${Date.now()}`,
+          error: data.Details ?? `2Factor.in responded with HTTP ${response.status}.`,
+        };
+      }
+      return {
+        ok: true,
+        delivered: true,
+        mode: "live_provider",
+        provider: "2factor",
+        messageId: data.Details ?? `2FACTOR-${Date.now()}`,
+      };
+    } catch {
+      return {
+        ok: false,
+        delivered: false,
+        mode: "provider_error",
+        provider: "2factor",
+        messageId: `SMS-ERR-${Date.now()}`,
+        error: "Network error reaching 2Factor.in SMS gateway.",
+      };
+    }
+  }
+
   // 4. Validated Custom HTTPS SMS Gateway
   if (apiUrl && apiKey) {
     const urlCheck = validateSmsGatewayUrl(apiUrl);
@@ -590,6 +672,7 @@ async function sendViaConfiguredSmsProvider(params: {
           template: params.eventType,
           ...(params.metadata ? { metadata: params.metadata } : {}),
         }),
+        signal: AbortSignal.timeout(12_000),
       });
       const data = (await response.json().catch(() => ({}))) as {
         id?: string;
@@ -820,6 +903,7 @@ export async function dispatchOtpEmail(params: {
         text: textBody,
         html: htmlBody,
       }),
+      signal: AbortSignal.timeout(12_000),
     });
 
     const data = (await response.json().catch(() => ({}))) as {

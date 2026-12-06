@@ -13,6 +13,7 @@ import { ArrowLeft, Home, ShieldAlert } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
 import { PRE_PAINT_THEME_SCRIPT, ThemeProvider } from "@/lib/theme-context";
 import { PrescriptionPrintPortal } from "@/components/clinic/prescription-print-portal";
+import { NetworkStatusBanner } from "@/components/clinic/network-status-banner";
 
 import "../styles.css";
 import appCss from "../styles.css?url";
@@ -107,51 +108,80 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
 }
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  head: () => ({
-    meta: [
-      { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Sri Homoeo Care | Cure at the Core" },
-      {
-        name: "description",
-        content:
-          "Personalised online homoeopathic care with Dr. Sriindhuja C, BHMS, MSc (Psychology). Daily 6:00–8:00 PM IST consultations, live queue tracking, and digital prescriptions.",
-      },
-      { name: "author", content: "Sri Homoeo Care" },
-      { property: "og:title", content: "Sri Homoeo Care | Cure at the Core" },
-      {
-        property: "og:description",
-        content:
-          "Online homoeopathic consultations with Dr. Sriindhuja C. Book 15-minute evening slots (6:00–8:00 PM IST), track tokens, and manage digital prescriptions.",
-      },
-      { property: "og:type", content: "website" },
-      { property: "og:image", content: "/sri-homeo-care-logo.png" },
-      { name: "twitter:card", content: "summary_large_image" },
-      { name: "theme-color", content: "#D4AF37" },
-      { name: "mobile-web-app-capable", content: "yes" },
-      { name: "apple-mobile-web-app-capable", content: "yes" },
-      { name: "apple-mobile-web-app-title", content: "Sri Homoeo" },
-    ],
-    links: [
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Tamil:wght@400;500;600;700&family=Sora:wght@500;600;700;800&display=swap",
-      },
-      {
-        rel: "stylesheet",
-        href: import.meta.env.DEV ? `${appCss}${appCss.includes("?") ? "&" : "?"}direct` : appCss,
-      },
-      { rel: "icon", href: "/sri-homeo-care-logo.png", type: "image/png" },
-      { rel: "apple-touch-icon", href: "/favicon.png" },
-      { rel: "manifest", href: "/manifest.json" },
-    ],
-  }),
+  head: () => {
+    const rawAppUrl = import.meta.env["VITE_APP_URL"];
+    const canonicalBase = typeof rawAppUrl === "string" ? rawAppUrl.trim().replace(/\/+$/, "") : "";
+    return {
+      meta: [
+        { charSet: "utf-8" },
+        { name: "viewport", content: "width=device-width, initial-scale=1" },
+        { title: "Sri Homoeo Care | Cure at the Core" },
+        {
+          name: "description",
+          content:
+            "Personalised online homoeopathic care with Dr. Sriindhuja C, BHMS, MSc (Psychology). Daily 6:00–8:00 PM IST consultations, live queue tracking, and digital prescriptions.",
+        },
+        { name: "author", content: "Sri Homoeo Care" },
+        { name: "robots", content: "index, follow" },
+        { property: "og:site_name", content: "Sri Homoeo Care" },
+        { property: "og:title", content: "Sri Homoeo Care | Cure at the Core" },
+        {
+          property: "og:description",
+          content:
+            "Online homoeopathic consultations with Dr. Sriindhuja C. Book 15-minute evening slots (6:00–8:00 PM IST), track tokens, and manage digital prescriptions.",
+        },
+        { property: "og:type", content: "website" },
+        ...(canonicalBase ? [{ property: "og:url", content: `${canonicalBase}/` }] : []),
+        { property: "og:image", content: "/sri-homeo-care-logo.png" },
+        { name: "twitter:card", content: "summary_large_image" },
+        { name: "twitter:title", content: "Sri Homoeo Care | Cure at the Core" },
+        {
+          name: "twitter:description",
+          content:
+            "Personalised online homoeopathic care with Dr. Sriindhuja C (BHMS, MSc Psychology). Daily 6:00–8:00 PM IST consultations and digital prescriptions.",
+        },
+        { name: "twitter:image", content: "/sri-homeo-care-logo.png" },
+        { name: "theme-color", content: "#D4AF37" },
+        { name: "mobile-web-app-capable", content: "yes" },
+        { name: "apple-mobile-web-app-capable", content: "yes" },
+        { name: "apple-mobile-web-app-title", content: "Sri Homoeo" },
+      ],
+      links: [
+        ...(canonicalBase ? [{ rel: "canonical", href: `${canonicalBase}/` }] : []),
+        { rel: "preconnect", href: "https://fonts.googleapis.com" },
+        { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
+        {
+          rel: "stylesheet",
+          href: "https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Tamil:wght@400;500;600;700&family=Sora:wght@500;600;700;800&display=swap",
+        },
+        {
+          rel: "stylesheet",
+          href: import.meta.env.DEV ? `${appCss}${appCss.includes("?") ? "&" : "?"}direct` : appCss,
+        },
+        { rel: "icon", href: "/sri-homeo-care-logo.png", type: "image/png" },
+        { rel: "apple-touch-icon", href: "/favicon.png" },
+        { rel: "manifest", href: "/manifest.json" },
+      ],
+    };
+  },
   shellComponent: RootShell,
   component: RootComponent,
   notFoundComponent: NotFoundComponent,
   errorComponent: ErrorComponent,
+});
+
+const CLINIC_STRUCTURED_DATA = JSON.stringify({
+  "@context": "https://schema.org",
+  "@type": "MedicalClinic",
+  name: "Sri Homoeo Care",
+  description:
+    "Personalised online homoeopathic care with Dr. Sriindhuja C, BHMS, MSc (Psychology). Daily evening telehealth consultations (6:00–8:00 PM IST), live queue tracking, and digital prescriptions.",
+  medicalSpecialty: "Homeopathic",
+  openingHours: "Mo-Su 18:00-20:00",
+  availableService: {
+    "@type": "MedicalTherapy",
+    name: "Online Homoeopathic Consultation",
+  },
 });
 
 function RootShell({ children }: { children: ReactNode }) {
@@ -159,6 +189,11 @@ function RootShell({ children }: { children: ReactNode }) {
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <script
+          type="application/ld+json"
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: CLINIC_STRUCTURED_DATA }}
+        />
         <script
           suppressHydrationWarning
           dangerouslySetInnerHTML={{ __html: PRE_PAINT_THEME_SCRIPT }}
@@ -180,6 +215,7 @@ function RootComponent() {
       <QueryClientProvider client={queryClient}>
         <Outlet />
         <PrescriptionPrintPortal />
+        <NetworkStatusBanner />
         <Toaster richColors position="top-right" />
       </QueryClientProvider>
     </ThemeProvider>

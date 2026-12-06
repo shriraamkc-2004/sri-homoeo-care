@@ -14,6 +14,11 @@ const AuthActionSchema = z.discriminatedUnion("action", [
     rememberMe: z.boolean().optional(),
   }),
   z.object({
+    action: z.literal("firebase_google"),
+    idToken: z.string().trim().min(20).max(8000),
+    rememberMe: z.boolean().optional(),
+  }),
+  z.object({
     action: z.literal("register"),
     password: z.string().min(8).max(128),
     otpVerificationToken: z.string().trim().min(16).max(600),
@@ -88,6 +93,7 @@ export const Route = (createFileRoute as any)("/api/auth/session")({
           { verifySameOriginRequest },
           { checkRateLimit },
           {
+            authenticateOrRegisterFirebaseGoogleUser,
             authenticateServerAccount,
             buildClearSessionCookieHeader,
             buildSessionSetCookieHeader,
@@ -99,15 +105,23 @@ export const Route = (createFileRoute as any)("/api/auth/session")({
             revokeSessionToken,
             verifyDoctorPasswordServer,
           },
+          { verifyFirebaseIdToken },
           { clinicActions, calculateAgeFromDob },
           { consumeOtpVerificationToken, detectRecoveryChannel },
+          { extractClientIp },
+          { logAuditEvent },
         ] = await Promise.all([
           import("@/lib/push-scheduler-engine"),
           import("@/lib/rate-limit"),
           import("@/lib/server-clinic-db"),
+          import("@/lib/firebase-admin"),
           import("@/lib/clinic-store"),
           import("@/lib/otp-service"),
+          import("@/lib/production-guard"),
+          import("@/lib/audit-logger"),
         ]);
+
+        const clientIp = extractClientIp(request);
 
         if (!verifySameOriginRequest(request)) {
           return new Response(
@@ -141,12 +155,35 @@ export const Route = (createFileRoute as any)("/api/auth/session")({
         const seedUsers = clinicActions.getState().users;
 
         if (parsed.data.action === "login") {
+          const ipRate = checkRateLimit(`api-login-ip:${clientIp}`, 25, 15 * 60 * 1000);
+          if (!ipRate.allowed) {
+            logAuditEvent({
+              category: "authentication",
+              action: "login_rate_limited_ip",
+              actor: { identifier: parsed.data.identifier, ipAddress: clientIp },
+              status: "denied",
+            });
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                error: `Too many login attempts from this network. Retry in ${ipRate.retryAfterSec}s.`,
+              }),
+              { status: 429, headers: JSON_HEADERS },
+            );
+          }
+
           const rate = checkRateLimit(
             `api-login:${parsed.data.identifier.toLowerCase()}`,
             12,
             15 * 60 * 1000,
           );
           if (!rate.allowed) {
+            logAuditEvent({
+              category: "authentication",
+              action: "login_rate_limited_account",
+              actor: { identifier: parsed.data.identifier, ipAddress: clientIp },
+              status: "denied",
+            });
             return new Response(
               JSON.stringify({
                 ok: false,
@@ -162,6 +199,12 @@ export const Route = (createFileRoute as any)("/api/auth/session")({
             seedUsers,
           );
           if (!authRes.ok || !authRes.account) {
+            logAuditEvent({
+              category: "authentication",
+              action: "login_failed",
+              actor: { identifier: parsed.data.identifier, ipAddress: clientIp },
+              status: "failure",
+            });
             return new Response(
               JSON.stringify({ ok: false, error: authRes.error ?? "Invalid credentials." }),
               { status: 401, headers: JSON_HEADERS },
@@ -177,6 +220,100 @@ export const Route = (createFileRoute as any)("/api/auth/session")({
             authRes.account.role,
             parsed.data.rememberMe ?? true,
           );
+          logAuditEvent({
+            category: "authentication",
+            action: "login_success",
+            actor: {
+              id: authRes.account.id,
+              role: authRes.account.role,
+              ipAddress: clientIp,
+            },
+            status: "success",
+          });
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              token,
+              persistent: authRes.account.role === "doctor",
+              user: authRes.account.profile,
+            }),
+            {
+              status: 200,
+              headers: {
+                ...JSON_HEADERS,
+                "set-cookie": setCookie,
+              },
+            },
+          );
+        }
+
+        if (parsed.data.action === "firebase_google") {
+          const ipRate = checkRateLimit(`api-google-ip:${clientIp}`, 20, 15 * 60 * 1000);
+          if (!ipRate.allowed) {
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                error: `Too many Google sign-in attempts. Retry in ${ipRate.retryAfterSec}s.`,
+              }),
+              { status: 429, headers: JSON_HEADERS },
+            );
+          }
+
+          const decoded = await verifyFirebaseIdToken(parsed.data.idToken);
+          if (!decoded || !decoded.uid || !decoded.email) {
+            logAuditEvent({
+              category: "authentication",
+              action: "firebase_google_failed",
+              actor: { ipAddress: clientIp },
+              status: "failure",
+            });
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                error: "Google sign-in verification failed. Please try again.",
+              }),
+              { status: 401, headers: JSON_HEADERS },
+            );
+          }
+
+          const decodedName = decoded["name"];
+          const authRes = await authenticateOrRegisterFirebaseGoogleUser(
+            {
+              uid: decoded.uid,
+              email: decoded.email,
+              name: typeof decodedName === "string" ? decodedName : undefined,
+            },
+            seedUsers,
+          );
+          if (!authRes.ok || !authRes.account) {
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                error: authRes.error ?? "Unable to sign in with Google right now.",
+              }),
+              { status: 500, headers: JSON_HEADERS },
+            );
+          }
+
+          const token = issueSessionToken(authRes.account, {
+            rememberMe: parsed.data.rememberMe ?? true,
+          });
+          const setCookie = buildSessionSetCookieHeader(
+            request,
+            token,
+            authRes.account.role,
+            parsed.data.rememberMe ?? true,
+          );
+          logAuditEvent({
+            category: "authentication",
+            action: "firebase_google_success",
+            actor: {
+              id: authRes.account.id,
+              role: authRes.account.role,
+              ipAddress: clientIp,
+            },
+            status: "success",
+          });
           return new Response(
             JSON.stringify({
               ok: true,
@@ -197,6 +334,18 @@ export const Route = (createFileRoute as any)("/api/auth/session")({
         if (parsed.data.action === "logout") {
           const activeSession = extractBearerSession(request);
           revokeSessionToken(activeSession);
+          if (activeSession) {
+            logAuditEvent({
+              category: "authentication",
+              action: "logout",
+              actor: {
+                id: activeSession.userId,
+                role: activeSession.role,
+                ipAddress: clientIp,
+              },
+              status: "success",
+            });
+          }
           return new Response(JSON.stringify({ ok: true, signedOut: true }), {
             status: 200,
             headers: {
@@ -207,7 +356,41 @@ export const Route = (createFileRoute as any)("/api/auth/session")({
         }
 
         if (parsed.data.action === "verify_doctor_vault") {
-          const rate = checkRateLimit("api-doctor-vault", 10, 15 * 60 * 1000);
+          const activeSession = extractBearerSession(request);
+          if (!activeSession) {
+            logAuditEvent({
+              category: "authentication",
+              action: "doctor_vault_unauthenticated",
+              actor: { ipAddress: clientIp },
+              status: "denied",
+            });
+            return new Response(
+              JSON.stringify({ ok: false, error: "Doctor sign-in required to unlock vault." }),
+              { status: 401, headers: JSON_HEADERS },
+            );
+          }
+          if (activeSession.role !== "doctor") {
+            logAuditEvent({
+              category: "authentication",
+              action: "doctor_vault_forbidden_role",
+              actor: {
+                id: activeSession.userId,
+                role: activeSession.role,
+                ipAddress: clientIp,
+              },
+              status: "denied",
+            });
+            return new Response(
+              JSON.stringify({ ok: false, error: "Forbidden: clinician role required." }),
+              { status: 403, headers: JSON_HEADERS },
+            );
+          }
+
+          const rate = checkRateLimit(
+            `api-doctor-vault:${activeSession.userId}`,
+            10,
+            15 * 60 * 1000,
+          );
           if (!rate.allowed) {
             return new Response(
               JSON.stringify({ ok: false, error: "Too many verification attempts." }),
@@ -215,6 +398,16 @@ export const Route = (createFileRoute as any)("/api/auth/session")({
             );
           }
           const verified = await verifyDoctorPasswordServer(parsed.data.password, seedUsers);
+          logAuditEvent({
+            category: "authentication",
+            action: verified ? "doctor_vault_unlocked" : "doctor_vault_failed",
+            actor: {
+              id: activeSession.userId,
+              role: activeSession.role,
+              ipAddress: clientIp,
+            },
+            status: verified ? "success" : "failure",
+          });
           return new Response(
             JSON.stringify({
               ok: verified,

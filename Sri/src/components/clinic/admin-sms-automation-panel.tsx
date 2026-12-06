@@ -213,9 +213,14 @@ export function AdminSmsAutomationPanel({
 
   const envVars = [
     {
+      name: "FAST2SMS_API_KEY / SMS_OTP_API_KEY",
+      present: serverStatus?.envReadiness.SMS_OTP_API_KEY ?? false,
+      note: "Fast2SMS Dev API key (auto-selects Fast2SMS) or MSG91 / Twilio key",
+    },
+    {
       name: "SMS_PROVIDER",
       present: serverStatus?.envReadiness.SMS_PROVIDER ?? false,
-      note: "fast2sms, msg91, twilio, or custom",
+      note: "2factor, fast2sms (auto when FAST2SMS_API_KEY is set), msg91, twilio, or custom",
     },
     {
       name: "SMS_SENDER_ID",
@@ -223,31 +228,26 @@ export function AdminSmsAutomationPanel({
       note: `Active sender ID: ${serverStatus?.senderId ?? "SRIHMC"}`,
     },
     {
-      name: "SMS_OTP_API_KEY",
-      present: serverStatus?.envReadiness.SMS_OTP_API_KEY ?? false,
-      note: "Fast2SMS / MSG91 API Key or Twilio Auth Token (server-only)",
+      name: "RESEND_API_KEY / EMAIL_PROVIDER_API_KEY",
+      present: serverStatus?.envReadiness.EMAIL_PROVIDER_API_KEY ?? false,
+      note: serverStatus?.emailOtp?.configured
+        ? `Email OTP live via ${serverStatus.emailOtp.provider}`
+        : "Resend API key for live Email OTP (Sign Up & Recovery)",
+    },
+    {
+      name: "EMAIL_FROM",
+      present: serverStatus?.envReadiness.EMAIL_FROM ?? false,
+      note: `Active sender: ${serverStatus?.emailOtp?.from ?? "Sri Homoeo Care <onboarding@resend.dev>"}`,
     },
     {
       name: "SMS_ACCOUNT_SID",
       present: serverStatus?.envReadiness.SMS_ACCOUNT_SID ?? false,
-      note: "Required only when SMS_PROVIDER=twilio",
+      note: "Optional — required only when SMS_PROVIDER=twilio",
     },
     {
       name: "MSG91_OTP_TEMPLATE_ID",
       present: serverStatus?.envReadiness.MSG91_OTP_TEMPLATE_ID ?? false,
       note: "Optional DLT template ID for MSG91 v5 OTP/Flow API",
-    },
-    {
-      name: "SMS_PROVIDER_API_URL",
-      present: serverStatus?.envReadiness.SMS_PROVIDER_API_URL ?? false,
-      note: "Optional custom HTTPS SMS gateway URL",
-    },
-    {
-      name: "EMAIL_PROVIDER_API_KEY",
-      present: serverStatus?.envReadiness.EMAIL_PROVIDER_API_KEY ?? false,
-      note: serverStatus?.emailOtp?.configured
-        ? `Email OTP live via ${serverStatus.emailOtp.provider}`
-        : "Resend API key for live Email OTP (Sign Up & Recovery)",
     },
   ];
 

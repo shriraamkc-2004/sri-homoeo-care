@@ -49,17 +49,53 @@ export const Route = (createFileRoute as any)("/api/admin/system-status")({
           process.env["DOCTOR_LOGIN_PASSWORD"].trim().length >= 8,
         );
         const hasAppUrl = Boolean(process.env["APP_URL"]?.trim());
+        const uptimeKey = (process.env["UPTIMEROBOT_MONITOR_API_KEY"] ?? "").trim();
+        let uptimeDetail =
+          "Optional: add UPTIMEROBOT_MONITOR_API_KEY in server env to display live UptimeRobot status";
+        let uptimeConfigured = false;
+        if (uptimeKey) {
+          uptimeConfigured = true;
+          try {
+            const urRes = await fetch("https://api.uptimerobot.com/v2/getMonitors", {
+              method: "POST",
+              headers: { "content-type": "application/x-www-form-urlencoded" },
+              body: new URLSearchParams({
+                api_key: uptimeKey,
+                format: "json",
+                all_time_uptime_ratio: "1",
+              }),
+              signal: AbortSignal.timeout(5_000),
+            });
+            const urData = (await urRes.json().catch(() => ({}))) as {
+              stat?: string;
+              monitors?: Array<{
+                friendly_name?: string;
+                status?: number;
+                all_time_uptime_ratio?: string;
+              }>;
+            };
+            const m = urData.monitors?.[0];
+            if (urRes.ok && urData.stat === "ok" && m) {
+              const stateLabel = m.status === 2 ? "Up" : m.status === 9 ? "Down" : "Checking";
+              uptimeDetail = `${m.friendly_name ?? "Monitor"}: ${stateLabel}${m.all_time_uptime_ratio ? ` (${m.all_time_uptime_ratio}% uptime)` : ""}`;
+            } else {
+              uptimeDetail = "UptimeRobot key configured (waiting for monitor telemetry)";
+            }
+          } catch {
+            uptimeDetail = "UptimeRobot key configured (monitor API unreachable right now)";
+          }
+        }
 
         const checks = [
           {
             id: "database",
-            label: "PostgreSQL Persistence",
+            label: "Cloud SQL PostgreSQL Persistence",
             requiredForProd: true,
             configured: db.success,
             detail: db.success
               ? `Connected (${dbLatencyMs} ms)`
-              : "Using server memory fallback until DATABASE_URL / PG* is set",
-            envVars: ["DATABASE_URL", "PGHOST", "PGUSER", "PGPASSWORD"],
+              : "Using server memory fallback until Cloud SQL runtime variables are available",
+            envVars: ["SQL_HOST", "SQL_DB_NAME", "SQL_USER", "SQL_PASSWORD"],
           },
           {
             id: "session_secret",
@@ -88,25 +124,19 @@ export const Route = (createFileRoute as any)("/api/admin/system-status")({
             requiredForProd: false,
             configured: cfg.payments.configured,
             detail: cfg.payments.configured
-              ? "Live Orders API & HMAC signature verification active"
+              ? `Active (${cfg.payments.keyMode === "live" ? "Live Mode" : "Test Mode"} · Orders API & HMAC verification ready)`
               : "Clinic Desk UPI/Cash settlement active; add keys for Razorpay Checkout",
             envVars: ["RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET"],
           },
           {
             id: "sms",
-            label: "SMS & OTP Gateway (Twilio / Fast2SMS / MSG91)",
+            label: "SMS & OTP Gateway (Fast2SMS / MSG91 / Twilio)",
             requiredForProd: false,
             configured: cfg.sms.configured,
             detail: cfg.sms.configured
-              ? `Active (${cfg.sms.provider ?? "HTTP"} · Sender ${cfg.sms.senderId})`
-              : "Server OTP & clinic SMS staged in sandbox mode; add SMS keys for live carrier dispatch",
-            envVars: [
-              "SMS_PROVIDER",
-              "SMS_OTP_API_KEY",
-              "SMS_ACCOUNT_SID",
-              "SMS_SENDER_ID",
-              "MSG91_OTP_TEMPLATE_ID",
-            ],
+              ? `Active (${cfg.sms.provider ?? "fast2sms"} · Sender ${cfg.sms.senderId})`
+              : "Server OTP & clinic SMS staged in sandbox mode; add FAST2SMS_API_KEY for live carrier dispatch",
+            envVars: ["FAST2SMS_API_KEY", "SMS_PROVIDER", "SMS_OTP_API_KEY", "SMS_SENDER_ID"],
           },
           {
             id: "email_otp",
@@ -115,8 +145,8 @@ export const Route = (createFileRoute as any)("/api/admin/system-status")({
             configured: cfg.email.configured,
             detail: cfg.email.configured
               ? `Active (${cfg.email.provider} · ${cfg.email.from})`
-              : "Sandbox email OTP active; add EMAIL_PROVIDER_API_KEY for live inbox delivery",
-            envVars: ["EMAIL_PROVIDER_API_KEY", "EMAIL_FROM"],
+              : "Sandbox email OTP active; add RESEND_API_KEY for live inbox delivery",
+            envVars: ["RESEND_API_KEY", "EMAIL_FROM"],
           },
           {
             id: "whatsapp",
@@ -147,6 +177,14 @@ export const Route = (createFileRoute as any)("/api/admin/system-status")({
               ? "Configured for OAuth callbacks and external links"
               : "Using request origin; set APP_URL in production deployment",
             envVars: ["APP_URL"],
+          },
+          {
+            id: "uptime_monitor",
+            label: "UptimeRobot Keep-Alive Monitor",
+            requiredForProd: false,
+            configured: uptimeConfigured,
+            detail: uptimeDetail,
+            envVars: ["UPTIMEROBOT_MONITOR_API_KEY"],
           },
         ];
 

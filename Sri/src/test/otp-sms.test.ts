@@ -12,6 +12,8 @@ import {
   OTP_TTL_MS,
   verifyOtpChallenge,
 } from "@/lib/otp-service";
+import { getServerIntegrationConfig } from "@/lib/env-config";
+import { getPaymentOrderServer, recordPaymentOrderServer } from "@/lib/server-clinic-db";
 import {
   composeOtpSmsBody,
   dispatchOtpEmail,
@@ -240,13 +242,20 @@ describe("SMS & Email OTP gateway validation and redaction", () => {
   afterEach(() => {
     for (const key of [
       "SMS_PROVIDER",
+      "FAST2SMS_API_KEY",
+      "FAST2SMS_OTP_ROUTE",
       "SMS_OTP_API_KEY",
+      "SMS_PROVIDER_API_KEY",
       "SMS_ACCOUNT_SID",
       "SMS_SENDER_ID",
       "SMS_PROVIDER_API_URL",
       "MSG91_OTP_TEMPLATE_ID",
+      "RESEND_API_KEY",
+      "RESEND_FROM",
       "EMAIL_PROVIDER_API_KEY",
       "EMAIL_FROM",
+      "RAZORPAY_KEY_ID",
+      "RAZORPAY_KEY_SECRET",
     ]) {
       if (savedEnv[key] === undefined) {
         delete process.env[key];
@@ -285,6 +294,10 @@ describe("SMS & Email OTP gateway validation and redaction", () => {
 
     process.env["SMS_PROVIDER"] = "msg91";
     expect(getSmsProviderPublicStatus().gatewayMode).toBe("msg91_api");
+
+    process.env["SMS_PROVIDER"] = "2factor";
+    expect(getSmsProviderPublicStatus().gatewayMode).toBe("2factor_api");
+    expect(getSmsProviderPublicStatus().configured).toBe(true);
 
     process.env["SMS_PROVIDER"] = "twilio";
     process.env["SMS_ACCOUNT_SID"] = "AC00000000000000000000000000000000";
@@ -326,5 +339,50 @@ describe("SMS & Email OTP gateway validation and redaction", () => {
     expect(emailRes.ok).toBe(true);
     expect(emailRes.mode).toBe("provider_pending");
     expect(emailRes.maskedRecipient).toBe("pr***@example.com");
+  });
+
+  it("auto-selects Fast2SMS from FAST2SMS_API_KEY, activates Resend from RESEND_API_KEY, and detects Razorpay keyMode", async () => {
+    delete process.env["SMS_PROVIDER"];
+    delete process.env["SMS_OTP_API_KEY"];
+    delete process.env["SMS_PROVIDER_API_KEY"];
+    delete process.env["FAST2SMS_API_KEY"];
+    delete process.env["RESEND_API_KEY"];
+    delete process.env["EMAIL_PROVIDER_API_KEY"];
+    delete process.env["RAZORPAY_KEY_ID"];
+    delete process.env["RAZORPAY_KEY_SECRET"];
+
+    expect(getServerIntegrationConfig().payments.keyMode).toBe("unconfigured");
+
+    // FAST2SMS_API_KEY alone activates fast2sms_api
+    process.env["FAST2SMS_API_KEY"] = "fast2sms_placeholder_key";
+    expect(getSmsProviderPublicStatus().gatewayMode).toBe("fast2sms_api");
+    expect(getSmsProviderPublicStatus().provider).toBe("fast2sms");
+
+    // RESEND_API_KEY alone activates email OTP
+    process.env["RESEND_API_KEY"] = "re_placeholder_key";
+    expect(getSmsProviderPublicStatus().emailOtp.configured).toBe(true);
+
+    // Razorpay test vs live keyMode detection
+    process.env["RAZORPAY_KEY_ID"] = "rzp_test_placeholder";
+    process.env["RAZORPAY_KEY_SECRET"] = "secret_placeholder";
+    expect(getServerIntegrationConfig().payments.configured).toBe(true);
+    expect(getServerIntegrationConfig().payments.keyMode).toBe("test");
+
+    process.env["RAZORPAY_KEY_ID"] = "rzp_live_placeholder";
+    expect(getServerIntegrationConfig().payments.keyMode).toBe("live");
+
+    // Server payment order cache tracks userId and amountInr
+    await recordPaymentOrderServer({
+      orderId: "order_test_9991",
+      appointmentId: "appt-test-1",
+      userId: "usr-patient-1",
+      amountInr: 300,
+      status: "created",
+      mode: "live_provider",
+    });
+    const stored = await getPaymentOrderServer("order_test_9991");
+    expect(stored?.userId).toBe("usr-patient-1");
+    expect(stored?.amountInr).toBe(300);
+    expect(stored?.status).toBe("created");
   });
 });

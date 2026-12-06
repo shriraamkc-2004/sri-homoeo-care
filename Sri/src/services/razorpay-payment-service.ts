@@ -3,6 +3,7 @@ import { getServerSessionToken } from "@/services/clinic-sync-service";
 export interface RazorpayConfigStatus {
   ok: boolean;
   configured: boolean;
+  keyMode: "live" | "test" | "unconfigured";
   keyId: string | null;
   currency: string;
 }
@@ -65,17 +66,28 @@ interface RazorpayCheckoutOptions {
   };
 }
 
+interface RazorpayFailedEvent {
+  error?: {
+    code?: string;
+    description?: string;
+    reason?: string;
+  };
+}
+
 interface RazorpayInstance {
   open: () => void;
+  on?: (event: "payment.failed", callback: (response: RazorpayFailedEvent) => void) => void;
 }
 
 interface WindowWithRazorpay extends Window {
   Razorpay?: new (options: RazorpayCheckoutOptions) => RazorpayInstance;
 }
 
-function buildAuthHeaders(): HeadersInit {
+function buildAuthHeaders(extra?: Record<string, string>): HeadersInit {
   const headers: Record<string, string> = {
     "content-type": "application/json",
+    "x-requested-with": "sri-homoeo-care",
+    ...extra,
   };
   const token = getServerSessionToken();
   if (token) {
@@ -86,7 +98,13 @@ function buildAuthHeaders(): HeadersInit {
 
 export async function fetchRazorpayStatus(): Promise<RazorpayConfigStatus> {
   if (typeof window === "undefined") {
-    return { ok: false, configured: false, keyId: null, currency: "INR" };
+    return {
+      ok: false,
+      configured: false,
+      keyMode: "unconfigured",
+      keyId: null,
+      currency: "INR",
+    };
   }
   try {
     const res = await fetch("/api/payments/razorpay", {
@@ -94,17 +112,30 @@ export async function fetchRazorpayStatus(): Promise<RazorpayConfigStatus> {
       cache: "no-store",
     });
     if (!res.ok) {
-      return { ok: false, configured: false, keyId: null, currency: "INR" };
+      return {
+        ok: false,
+        configured: false,
+        keyMode: "unconfigured",
+        keyId: null,
+        currency: "INR",
+      };
     }
     const data = (await res.json()) as Partial<RazorpayConfigStatus>;
     return {
       ok: Boolean(data.ok),
       configured: Boolean(data.configured),
+      keyMode: data.keyMode === "live" || data.keyMode === "test" ? data.keyMode : "unconfigured",
       keyId: typeof data.keyId === "string" ? data.keyId : null,
       currency: data.currency ?? "INR",
     };
   } catch {
-    return { ok: false, configured: false, keyId: null, currency: "INR" };
+    return {
+      ok: false,
+      configured: false,
+      keyMode: "unconfigured",
+      keyId: null,
+      currency: "INR",
+    };
   }
 }
 
@@ -135,14 +166,16 @@ export async function initiateRazorpayInvoicePayment(
   input: CreateRazorpayOrderInput,
 ): Promise<RazorpayCheckoutOutcome> {
   try {
+    const safeAmountInr = Math.max(1, Math.round(input.amountInr));
+    const idempotencyKey = `rzp-${input.referenceId}-${safeAmountInr}-${Math.floor(Date.now() / 15_000)}`;
     const createRes = await fetch("/api/payments/razorpay", {
       method: "POST",
       cache: "no-store",
       credentials: "same-origin",
-      headers: buildAuthHeaders(),
+      headers: buildAuthHeaders({ "idempotency-key": idempotencyKey }),
       body: JSON.stringify({
         action: "create_order",
-        amountInr: Math.max(1, Math.round(input.amountInr)),
+        amountInr: safeAmountInr,
         category: input.category,
         referenceId: input.referenceId,
         appointmentId: input.appointmentId,
@@ -191,6 +224,13 @@ export async function initiateRazorpayInvoicePayment(
     }
 
     return await new Promise<RazorpayCheckoutOutcome>((resolve) => {
+      let settled = false;
+      const finish = (outcome: RazorpayCheckoutOutcome) => {
+        if (settled) return;
+        settled = true;
+        resolve(outcome);
+      };
+
       const rzp = new RazorpayCtor({
         key: orderPayload.keyId!,
         amount: orderPayload.amountPaise ?? Math.round(input.amountInr) * 100,
@@ -227,13 +267,13 @@ export async function initiateRazorpayInvoicePayment(
                 error?: string;
               };
               if (verifyRes.ok && verifyPayload.ok && verifyPayload.verified) {
-                resolve({
+                finish({
                   status: "verified_paid",
                   orderId: rzpResp.razorpay_order_id,
                   paymentId: rzpResp.razorpay_payment_id,
                 });
               } else {
-                resolve({
+                finish({
                   status: "error",
                   message:
                     verifyPayload.error ??
@@ -242,7 +282,7 @@ export async function initiateRazorpayInvoicePayment(
               }
             })
             .catch(() => {
-              resolve({
+              finish({
                 status: "error",
                 message: "Network error while verifying payment signature with the clinic server.",
               });
@@ -250,12 +290,22 @@ export async function initiateRazorpayInvoicePayment(
         },
         modal: {
           ondismiss: () => {
-            resolve({
+            finish({
               status: "dismissed",
               message: "Razorpay checkout was closed before payment completion.",
             });
           },
         },
+      });
+
+      rzp.on?.("payment.failed", (failedEvent) => {
+        finish({
+          status: "error",
+          message:
+            failedEvent.error?.description ??
+            failedEvent.error?.reason ??
+            "Razorpay reported that the payment attempt failed. Please try again.",
+        });
       });
 
       rzp.open();

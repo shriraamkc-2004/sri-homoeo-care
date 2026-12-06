@@ -29,7 +29,8 @@ export interface SmsProviderConfigStatusResponse {
   provider: string;
   senderId: string;
   reminderLeadMinutes: number;
-  gatewayMode: "twilio_rest" | "fast2sms_api" | "msg91_api" | "http_gateway" | "env_pending";
+  gatewayMode:
+    "twilio_rest" | "fast2sms_api" | "msg91_api" | "2factor_api" | "http_gateway" | "env_pending";
   emailOtp?: {
     configured: boolean;
     provider: string;

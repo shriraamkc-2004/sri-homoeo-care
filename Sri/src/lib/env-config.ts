@@ -13,17 +13,22 @@ function readServerEnv(name: string): string | undefined {
 }
 
 export function getServerIntegrationConfig() {
-  const databaseUrl =
-    readServerEnv("DATABASE_URL") ??
-    readServerEnv("POSTGRES_URL") ??
-    readServerEnv("POSTGRESQL_URL");
+  const databaseUrl = readServerEnv("DATABASE_URL");
+  const sqlHost = readServerEnv("SQL_HOST") ?? readServerEnv("PGHOST");
+  const sqlDbName = readServerEnv("SQL_DB_NAME") ?? readServerEnv("PGDATABASE");
+  const sqlUser = readServerEnv("SQL_USER") ?? readServerEnv("PGUSER");
+  const sqlPassword = readServerEnv("SQL_PASSWORD") ?? readServerEnv("PGPASSWORD");
+  const sqlConfigured = Boolean(databaseUrl || (sqlHost && sqlDbName && sqlUser && sqlPassword));
   const whatsappToken = readServerEnv("WHATSAPP_CLOUD_API_TOKEN");
   const whatsappPhoneId = readServerEnv("WHATSAPP_PHONE_NUMBER_ID");
-  const smsProvider = readServerEnv("SMS_PROVIDER");
+  const fast2smsApiKey = readServerEnv("FAST2SMS_API_KEY");
+  const smsProvider = readServerEnv("SMS_PROVIDER") ?? (fast2smsApiKey ? "fast2sms" : undefined);
   const smsProviderApiUrl = readServerEnv("SMS_PROVIDER_API_URL");
   const smsAccountSid = readServerEnv("SMS_ACCOUNT_SID");
   const smsSenderId = readServerEnv("SMS_SENDER_ID") ?? "SRIHMC";
-  const smsOtpKey = readServerEnv("SMS_OTP_API_KEY");
+  const smsOtpKey =
+    fast2smsApiKey ?? readServerEnv("SMS_OTP_API_KEY") ?? readServerEnv("SMS_PROVIDER_API_KEY");
+  const fast2smsOtpRoute = readServerEnv("FAST2SMS_OTP_ROUTE")?.toLowerCase() === "q" ? "q" : "otp";
   const msg91OtpTemplateId = readServerEnv("MSG91_OTP_TEMPLATE_ID");
   const rawLeadMins = Number(readServerEnv("SMS_REMINDER_LEAD_MINUTES") ?? "30");
   const smsReminderLeadMinutes =
@@ -31,10 +36,19 @@ export function getServerIntegrationConfig() {
       ? Math.round(rawLeadMins)
       : 30;
   const emailProvider = readServerEnv("EMAIL_PROVIDER") ?? "resend";
-  const emailFrom = readServerEnv("EMAIL_FROM") ?? "Sri Homoeo Care <onboarding@resend.dev>";
-  const emailApiKey = readServerEnv("EMAIL_PROVIDER_API_KEY");
+  const emailFrom =
+    readServerEnv("EMAIL_FROM") ??
+    readServerEnv("RESEND_FROM") ??
+    "Sri Homoeo Care <onboarding@resend.dev>";
+  const emailApiKey = readServerEnv("RESEND_API_KEY") ?? readServerEnv("EMAIL_PROVIDER_API_KEY");
   const razorpayKeyId = readServerEnv("RAZORPAY_KEY_ID");
   const razorpayKeySecret = readServerEnv("RAZORPAY_KEY_SECRET");
+  const razorpayKeyMode: "live" | "test" | "unconfigured" =
+    !razorpayKeyId || !razorpayKeySecret
+      ? "unconfigured"
+      : razorpayKeyId.startsWith("rzp_live_")
+        ? "live"
+        : "test";
   const googleMapsApiKey = readServerEnv("GOOGLE_MAPS_API_KEY");
   const googleFitClientId = readServerEnv("GOOGLE_FIT_CLIENT_ID");
   const googleFitClientSecret = readServerEnv("GOOGLE_FIT_CLIENT_SECRET");
@@ -47,13 +61,16 @@ export function getServerIntegrationConfig() {
     ((normalizedSmsProvider === "twilio" && smsAccountSid) ||
       normalizedSmsProvider === "fast2sms" ||
       normalizedSmsProvider === "msg91" ||
+      normalizedSmsProvider === "2factor" ||
+      normalizedSmsProvider === "2factor.in" ||
       smsProviderApiUrl),
   );
 
   return {
     database: {
-      url: databaseUrl,
-      configured: Boolean(databaseUrl),
+      host: sqlHost,
+      name: sqlDbName,
+      configured: sqlConfigured,
     },
     whatsapp: {
       token: whatsappToken,
@@ -66,6 +83,7 @@ export function getServerIntegrationConfig() {
       accountSid: smsAccountSid,
       senderId: smsSenderId,
       apiKey: smsOtpKey,
+      fast2smsOtpRoute,
       msg91OtpTemplateId,
       reminderLeadMinutes: smsReminderLeadMinutes,
       configured: smsConfigured,
@@ -83,6 +101,7 @@ export function getServerIntegrationConfig() {
     payments: {
       keyId: razorpayKeyId,
       keySecret: razorpayKeySecret,
+      keyMode: razorpayKeyMode,
       configured: Boolean(razorpayKeyId && razorpayKeySecret),
     },
     maps: {

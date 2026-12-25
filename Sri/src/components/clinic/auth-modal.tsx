@@ -47,6 +47,7 @@ type AuthTab = "signin" | "signup" | "recovery";
 export function AuthModal({ open, initialTab, onClose, onAuthenticated }: AuthModalProps) {
   const [tab, setTab] = useState<AuthTab>(initialTab);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
 
   // Sign In State (Manual credentials only — ZERO quick-login demo buttons)
   const [identifier, setIdentifier] = useState("");
@@ -215,23 +216,32 @@ export function AuthModal({ open, initialTab, onClose, onAuthenticated }: AuthMo
   };
 
   const handleGoogleSignIn = async () => {
+    const setActiveError = (msg: string | null) => {
+      if (tab === "signup") {
+        setRegError(msg);
+      } else {
+        setAuthError(msg);
+      }
+    };
+
     setAuthError(null);
-    setSubmitting(true);
+    setRegError(null);
+    setGoogleSubmitting(true);
     try {
       const credential = await signInWithPopup(auth, googleAuthProvider);
-      const idToken = await credential.user.getIdToken();
+      const idToken = await credential.user.getIdToken(true);
       const serverRes = await serverLoginWithFirebaseGoogle(idToken, rememberMe);
       if (!serverRes.ok || !serverRes.user) {
-        setAuthError(serverRes.error ?? "Google sign-in could not be verified.");
+        setActiveError(serverRes.error ?? "Google sign-in could not be verified.");
         return;
       }
 
       const pulled = await pullServerClinicState();
-      if (pulled.ok && pulled.state) {
-        clinicActions.hydrateFromServer(pulled.state, serverRes.user, true);
-      } else {
-        clinicActions.hydrateFromServer({}, serverRes.user, true);
-      }
+      clinicActions.hydrateFromServer(
+        pulled.ok && pulled.state ? pulled.state : {},
+        serverRes.user,
+        true,
+      );
       setLockedUntil(null);
       clinicActions.completeSignIn(serverRes.user.id, rememberMe);
       const hydratedUser =
@@ -240,12 +250,31 @@ export function AuthModal({ open, initialTab, onClose, onAuthenticated }: AuthMo
     } catch (err) {
       const code = (err as { code?: string } | null)?.code;
       if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-        setAuthError("Google sign-in popup was closed before completing.");
+        setActiveError("Google sign-in popup was closed before completing.");
+      } else if (code === "auth/popup-blocked") {
+        setActiveError(
+          "Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.",
+        );
+      } else if (code === "auth/unauthorized-domain") {
+        const host = typeof window !== "undefined" ? window.location.hostname : "this domain";
+        setActiveError(
+          `Domain "${host}" is not authorized in Firebase Authentication yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`,
+        );
+      } else if (code === "auth/operation-not-allowed") {
+        setActiveError("Google Sign-In is not enabled in Firebase Authentication settings yet.");
+      } else if (code === "auth/network-request-failed") {
+        setActiveError(
+          "Network error contacting Google Sign-In. Please check your connection and try again.",
+        );
+      } else if (code === "auth/account-exists-with-different-credential") {
+        setActiveError(
+          "An account already exists with this email using a different sign-in method.",
+        );
       } else {
-        setAuthError("Unable to complete Google sign-in. Please try again.");
+        setActiveError("Unable to complete Google sign-in. Please try again.");
       }
     } finally {
-      setSubmitting(false);
+      setGoogleSubmitting(false);
     }
   };
 
@@ -707,36 +736,42 @@ export function AuthModal({ open, initialTab, onClose, onAuthenticated }: AuthMo
               <Button
                 type="button"
                 variant="outline"
-                disabled={submitting}
+                disabled={submitting || googleSubmitting}
                 onClick={() => void handleGoogleSignIn()}
                 className="h-11 w-full justify-center gap-2.5 rounded-[10px] border-border bg-background text-sm font-semibold text-foreground hover:bg-surface"
               >
-                <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                  />
-                </svg>
-                <span>Continue with Google</span>
+                {googleSubmitting ? (
+                  <ClinicalSpinner label="Signing in with Google…" />
+                ) : (
+                  <>
+                    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                      />
+                    </svg>
+                    <span>Continue with Google</span>
+                  </>
+                )}
               </Button>
 
               <div className="rounded-[10px] border border-border bg-surface p-3.5 text-[11px] leading-relaxed text-muted-foreground">
                 <p className="font-semibold text-foreground">Role-Based Access Notice</p>
                 <p className="mt-1">
-                  Patient accounts may self-register via Sign Up. Doctor and Admin credentials are
-                  provisioned exclusively by the clinic and require manual sign-in.
+                  Patient accounts may self-register via Sign Up or Google Sign-In. Doctor and Admin
+                  credentials are provisioned exclusively by the clinic and require manual sign-in.
                 </p>
               </div>
             </form>
@@ -748,6 +783,57 @@ export function AuthModal({ open, initialTab, onClose, onAuthenticated }: AuthMo
                   Public registration is strictly for patients (and parents/guardians registering a
                   child under 18).
                 </p>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={submitting || googleSubmitting || sendingSignupOtp}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="h-11 w-full justify-center gap-2.5 rounded-[10px] border-border bg-background text-sm font-semibold text-foreground hover:bg-surface"
+                >
+                  {googleSubmitting ? (
+                    <ClinicalSpinner label="Signing up with Google…" />
+                  ) : (
+                    <>
+                      <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                        />
+                      </svg>
+                      <span>Sign up quickly with Google</span>
+                    </>
+                  )}
+                </Button>
+
+                {regError && (
+                  <p
+                    role="alert"
+                    className="rounded-[8px] border border-crimson/35 bg-crimson/10 px-3 py-2 text-xs font-medium text-crimson"
+                  >
+                    {regError}
+                  </p>
+                )}
+
+                <div className="relative flex items-center py-0.5">
+                  <div className="grow border-t border-border" />
+                  <span className="mx-3 shrink-0 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    or register with email &amp; mobile OTP
+                  </span>
+                  <div className="grow border-t border-border" />
+                </div>
 
                 <div className="grid gap-3.5 sm:grid-cols-2">
                   <div className="sm:col-span-2">

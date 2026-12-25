@@ -10,9 +10,12 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as ApiClinicalNotesRouteImport } from './routes/api/clinical-notes'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as ApiOpenapiRouteImport } from './routes/api/openapi'
 import { Route as ApiAdminSystemStatusRouteImport } from './routes/api/admin/system-status'
+import { Route as ApiAuthOtpRouteImport } from './routes/api/auth/otp'
 import { Route as ApiAuthSessionRouteImport } from './routes/api/auth/session'
 import { Route as ApiClinicStateRouteImport } from './routes/api/clinic/state'
 import { Route as ApiDownloadsFileRouteImport } from './routes/api/downloads/$file'
@@ -35,6 +38,11 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
+  id: '/sitemap.xml',
+  path: '/sitemap.xml',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiClinicalNotesRoute = ApiClinicalNotesRouteImport.update({
   id: '/api/clinical-notes',
   path: '/api/clinical-notes',
@@ -45,9 +53,19 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
   path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiOpenapiRoute = ApiOpenapiRouteImport.update({
+  id: '/api/openapi',
+  path: '/api/openapi',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAdminSystemStatusRoute = ApiAdminSystemStatusRouteImport.update({
   id: '/api/admin/system-status',
   path: '/api/admin/system-status',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAuthOtpRoute = ApiAuthOtpRouteImport.update({
+  id: '/api/auth/otp',
+  path: '/api/auth/otp',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAuthSessionRoute = ApiAuthSessionRouteImport.update({
@@ -138,9 +156,12 @@ const ApiFitnessGoogleFitSyncRoute = ApiFitnessGoogleFitSyncRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/api/clinical-notes': typeof ApiClinicalNotesRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/openapi': typeof ApiOpenapiRoute
   '/api/admin/system-status': typeof ApiAdminSystemStatusRoute
+  '/api/auth/otp': typeof ApiAuthOtpRoute
   '/api/auth/session': typeof ApiAuthSessionRoute
   '/api/clinic/state': typeof ApiClinicStateRoute
   '/api/downloads/$file': typeof ApiDownloadsFileRoute
@@ -160,9 +181,12 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/api/clinical-notes': typeof ApiClinicalNotesRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/openapi': typeof ApiOpenapiRoute
   '/api/admin/system-status': typeof ApiAdminSystemStatusRoute
+  '/api/auth/otp': typeof ApiAuthOtpRoute
   '/api/auth/session': typeof ApiAuthSessionRoute
   '/api/clinic/state': typeof ApiClinicStateRoute
   '/api/downloads/$file': typeof ApiDownloadsFileRoute
@@ -183,9 +207,12 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/api/clinical-notes': typeof ApiClinicalNotesRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/openapi': typeof ApiOpenapiRoute
   '/api/admin/system-status': typeof ApiAdminSystemStatusRoute
+  '/api/auth/otp': typeof ApiAuthOtpRoute
   '/api/auth/session': typeof ApiAuthSessionRoute
   '/api/clinic/state': typeof ApiClinicStateRoute
   '/api/downloads/$file': typeof ApiDownloadsFileRoute
@@ -207,9 +234,12 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/sitemap.xml'
     | '/api/clinical-notes'
     | '/api/health'
+    | '/api/openapi'
     | '/api/admin/system-status'
+    | '/api/auth/otp'
     | '/api/auth/session'
     | '/api/clinic/state'
     | '/api/downloads/$file'
@@ -229,9 +259,12 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/sitemap.xml'
     | '/api/clinical-notes'
     | '/api/health'
+    | '/api/openapi'
     | '/api/admin/system-status'
+    | '/api/auth/otp'
     | '/api/auth/session'
     | '/api/clinic/state'
     | '/api/downloads/$file'
@@ -251,9 +284,12 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/sitemap.xml'
     | '/api/clinical-notes'
     | '/api/health'
+    | '/api/openapi'
     | '/api/admin/system-status'
+    | '/api/auth/otp'
     | '/api/auth/session'
     | '/api/clinic/state'
     | '/api/downloads/$file'
@@ -274,9 +310,12 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   ApiClinicalNotesRoute: typeof ApiClinicalNotesRoute
   ApiHealthRoute: typeof ApiHealthRoute
+  ApiOpenapiRoute: typeof ApiOpenapiRoute
   ApiAdminSystemStatusRoute: typeof ApiAdminSystemStatusRoute
+  ApiAuthOtpRoute: typeof ApiAuthOtpRoute
   ApiAuthSessionRoute: typeof ApiAuthSessionRoute
   ApiClinicStateRoute: typeof ApiClinicStateRoute
   ApiDownloadsFileRoute: typeof ApiDownloadsFileRoute
@@ -304,6 +343,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sitemap.xml': {
+      id: '/sitemap.xml'
+      path: '/sitemap.xml'
+      fullPath: '/sitemap.xml'
+      preLoaderRoute: typeof SitemapDotxmlRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/clinical-notes': {
       id: '/api/clinical-notes'
       path: '/api/clinical-notes'
@@ -318,11 +364,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHealthRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/openapi': {
+      id: '/api/openapi'
+      path: '/api/openapi'
+      fullPath: '/api/openapi'
+      preLoaderRoute: typeof ApiOpenapiRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/admin/system-status': {
       id: '/api/admin/system-status'
       path: '/api/admin/system-status'
       fullPath: '/api/admin/system-status'
       preLoaderRoute: typeof ApiAdminSystemStatusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/auth/otp': {
+      id: '/api/auth/otp'
+      path: '/api/auth/otp'
+      fullPath: '/api/auth/otp'
+      preLoaderRoute: typeof ApiAuthOtpRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/auth/session': {
@@ -442,9 +502,12 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  SitemapDotxmlRoute: SitemapDotxmlRoute,
   ApiClinicalNotesRoute: ApiClinicalNotesRoute,
   ApiHealthRoute: ApiHealthRoute,
+  ApiOpenapiRoute: ApiOpenapiRoute,
   ApiAdminSystemStatusRoute: ApiAdminSystemStatusRoute,
+  ApiAuthOtpRoute: ApiAuthOtpRoute,
   ApiAuthSessionRoute: ApiAuthSessionRoute,
   ApiClinicStateRoute: ApiClinicStateRoute,
   ApiDownloadsFileRoute: ApiDownloadsFileRoute,

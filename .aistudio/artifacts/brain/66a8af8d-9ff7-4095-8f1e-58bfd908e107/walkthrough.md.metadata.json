@@ -1,0 +1,5 @@
+{
+  "summary": "Security audit summary and step-by-step PoC verification for Sri Homoeo Care covering OAuth callback script escaping and CSRF state validation, postMessage origin enforcement, doctor vault role authorization, SMS recipient ownership checks, FCM push registration authentication, and dependency audit findings.",
+  "updatedAt": "2026-12-06T03:18:57.375483170Z",
+  "userFacing": true
+}

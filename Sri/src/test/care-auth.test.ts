@@ -2,6 +2,27 @@ import { describe, expect, it, beforeEach } from "vitest";
 import { getStoredUsers, saveUser, setActiveUser, getActiveUser } from "@/lib/clinic-auth";
 import type { ClinicUser } from "@/lib/types/clinic-types";
 
+const store = new Map<string, string>();
+const localStorageMock: Storage = {
+  get length() {
+    return store.size;
+  },
+  clear: () => store.clear(),
+  getItem: (key: string) => store.get(key) ?? null,
+  key: (index: number) => Array.from(store.keys())[index] ?? null,
+  removeItem: (key: string) => {
+    store.delete(key);
+  },
+  setItem: (key: string, value: string) => {
+    store.set(key, String(value));
+  },
+};
+
+if (typeof globalThis.window === "undefined") {
+  Object.defineProperty(globalThis, "window", { value: globalThis, writable: true });
+}
+Object.defineProperty(globalThis, "localStorage", { value: localStorageMock, writable: true });
+
 describe("Sri Homoeo Care Authentication & Session Consistency", () => {
   beforeEach(() => {
     localStorage.clear();

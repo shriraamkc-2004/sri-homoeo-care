@@ -4,6 +4,7 @@ import {
   Calendar as CalendarIcon,
   CheckCircle2,
   Clock,
+  CreditCard,
   Download,
   FileUp,
   Phone,
@@ -30,6 +31,7 @@ import {
   type UserAccount,
 } from "@/lib/clinic-store";
 import { usePatientProfile } from "@/lib/profile-context";
+import { initiateRazorpayInvoicePayment } from "@/services/razorpay-payment-service";
 import { Button } from "@/components/ui/button";
 import {
   ChannelRadioCard,
@@ -149,6 +151,7 @@ export function BookingModal({
   const [uploadBusy, setUploadBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmedAppt, setConfirmedAppt] = useState<AppointmentEntity | null>(null);
+  const [payingBooking, setPayingBooking] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -313,10 +316,10 @@ export function BookingModal({
     e.target.value = "";
   };
 
-  const handleConfirmBooking = (e: React.FormEvent) => {
+  const handleConfirmBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!activeUser || !activeProfile || !selectedSlot) return;
+    if (!activeUser || !activeProfile || !selectedSlot || payingBooking) return;
     if (!reason.trim() || !symptoms.trim() || !duration.trim()) {
       setFormError(
         "Please enter your consultation reason, primary symptoms, and symptom duration.",
@@ -324,56 +327,91 @@ export function BookingModal({
       return;
     }
 
-    const docsToSave: Omit<MedicalDocument, "id" | "appointmentId" | "uploadedAt">[] = uploads.map(
-      (u) => ({
+    const consultationFeeInr = 250;
+    setPayingBooking(true);
+    try {
+      const outcome = await initiateRazorpayInvoicePayment({
+        amountInr: consultationFeeInr,
+        category: "Consultation",
+        referenceId: `BOOK-${activeProfile.id}-${selectedDate}-${selectedSlot}`,
+        patientName: activeProfile.name,
+        patientEmail: activeUser.email,
+        patientContact: activeUser.mobile,
+        token: "PENDING",
+        description: `Consultation · ${selectedDate} (${formatSlotRange(selectedSlot)})`,
+      });
+
+      if (outcome.status === "dismissed") {
+        setFormError(
+          "Payment cancelled. Please complete the ₹250 consultation fee payment to receive your token.",
+        );
+        return;
+      }
+
+      if (outcome.status !== "verified_paid") {
+        setFormError(outcome.message);
+        return;
+      }
+
+      const docsToSave: Omit<MedicalDocument, "id" | "appointmentId" | "uploadedAt">[] =
+        uploads.map((u) => ({
+          patientUserId: activeUser.id,
+          profileId: activeProfile.id,
+          fileName: u.fileName,
+          mimeType: u.mimeType,
+          sizeBytes: u.sizeBytes,
+          category: u.category,
+          source: "patient_upload",
+          previewNote: `Uploaded during intake for ${selectedDate} (${formatSlotRange(selectedSlot)})`,
+        }));
+
+      const res = clinicActions.bookAppointment({
         patientUserId: activeUser.id,
         profileId: activeProfile.id,
-        fileName: u.fileName,
-        mimeType: u.mimeType,
-        sizeBytes: u.sizeBytes,
-        category: u.category,
-        source: "patient_upload",
-        previewNote: `Uploaded during intake for ${selectedDate} (${formatSlotRange(selectedSlot)})`,
-      }),
-    );
+        patientName: activeProfile.name,
+        patientAge: activeProfile.age,
+        patientGender: activeProfile.gender,
+        patientMobile: activeUser.mobile,
+        patientEmail: activeUser.email,
+        date: selectedDate,
+        slotTime: selectedSlot,
+        callChannel,
+        reason: reason.trim(),
+        symptoms: symptoms.trim(),
+        duration: duration.trim(),
+        currentMedications: medications.trim() || "None reported",
+        allergies: allergies.trim() || "None known",
+        ...(patientNote.trim() ? { patientNote: patientNote.trim() } : {}),
+        ...(emergencyName.trim() && emergencyMobile.trim()
+          ? {
+              emergencyContact: {
+                name: emergencyName.trim(),
+                relationship: emergencyRelation.trim() || "Family",
+                mobile: emergencyMobile.trim(),
+              },
+            }
+          : {}),
+        attachedDocuments: docsToSave,
+      });
 
-    const res = clinicActions.bookAppointment({
-      patientUserId: activeUser.id,
-      profileId: activeProfile.id,
-      patientName: activeProfile.name,
-      patientAge: activeProfile.age,
-      patientGender: activeProfile.gender,
-      patientMobile: activeUser.mobile,
-      patientEmail: activeUser.email,
-      date: selectedDate,
-      slotTime: selectedSlot,
-      callChannel,
-      reason: reason.trim(),
-      symptoms: symptoms.trim(),
-      duration: duration.trim(),
-      currentMedications: medications.trim() || "None reported",
-      allergies: allergies.trim() || "None known",
-      ...(patientNote.trim() ? { patientNote: patientNote.trim() } : {}),
-      ...(emergencyName.trim() && emergencyMobile.trim()
-        ? {
-            emergencyContact: {
-              name: emergencyName.trim(),
-              relationship: emergencyRelation.trim() || "Family",
-              mobile: emergencyMobile.trim(),
-            },
-          }
-        : {}),
-      attachedDocuments: docsToSave,
-    });
+      if (!res.ok || !res.appointment) {
+        setFormError(res.error ?? "Unable to confirm slot.");
+        return;
+      }
 
-    if (!res.ok || !res.appointment) {
-      setFormError(res.error ?? "Unable to confirm slot.");
-      return;
+      clinicActions.recordVerifiedOnlinePayment({
+        appointmentId: res.appointment.id,
+        amount: consultationFeeInr,
+        orderId: outcome.orderId,
+        paymentId: outcome.paymentId,
+      });
+
+      setConfirmedAppt(res.appointment);
+      setStep("confirmed");
+      onBookingComplete?.(res.appointment);
+    } finally {
+      setPayingBooking(false);
     }
-
-    setConfirmedAppt(res.appointment);
-    setStep("confirmed");
-    onBookingComplete?.(res.appointment);
   };
 
   return (
@@ -953,10 +991,11 @@ export function BookingModal({
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
                 <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
                   <ShieldCheck className="h-4 w-4 text-primary" />
-                  <span>No upfront payment. Fee settled directly after consultation.</span>
+                  <span>Consultation fee: ₹250 via Razorpay. Token issued upon payment.</span>
                 </p>
-                <Button type="submit" size="lg" disabled={holdExpiredModal}>
-                  Confirm Slot & Issue Token
+                <Button type="submit" size="lg" disabled={holdExpiredModal || payingBooking}>
+                  <CreditCard className="mr-2 h-4 w-4" />
+                  {payingBooking ? "Processing Payment…" : "Pay ₹250 & Confirm Token"}
                 </Button>
               </div>
             </form>

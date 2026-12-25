@@ -73,16 +73,17 @@ export const Route = (createFileRoute as any)("/api/auth/session")({
   server: {
     handlers: {
       GET: async ({ request }: { request: Request }) => {
-        const [{ extractBearerSession, ensureClinicServerTables }] = await Promise.all([
-          import("@/lib/server-clinic-db"),
-        ]);
+        const [{ extractBearerSession, ensureClinicServerTables, getServerAccountProfileById }] =
+          await Promise.all([import("@/lib/server-clinic-db")]);
         const session = extractBearerSession(request);
         const pgReady = await ensureClinicServerTables();
+        const user = session ? await getServerAccountProfileById(session.userId) : null;
         return new Response(
           JSON.stringify({
             ok: true,
             authenticated: Boolean(session),
             session: session ?? null,
+            user: user ? { ...user, password: "" } : null,
             persistence: pgReady ? "postgresql" : "memory",
           }),
           { status: 200, headers: JSON_HEADERS },

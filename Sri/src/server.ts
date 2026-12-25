@@ -49,23 +49,27 @@ async function getServerEntry(): Promise<ServerEntry> {
   return serverEntryPromise;
 }
 
+const IS_PRODUCTION = process.env["NODE_ENV"] === "production";
+
 /**
- * Production security headers (iframe-compatible: intentionally omits X-Frame-Options/frame-ancestors
- * so embedded preview hosts remain functional while blocking XSS/object/base-uri hijacks).
+ * Production security headers (enforces clickjacking protection in production via
+ * X-Frame-Options & frame-ancestors 'self', while preserving preview-host framing in dev).
  */
 const SECURITY_HEADERS: Record<string, string> = {
+  ...(IS_PRODUCTION ? { "X-Frame-Options": "SAMEORIGIN" } : {}),
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
   "Content-Security-Policy": [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://apis.google.com https://www.gstatic.com",
+    "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://apis.google.com https://accounts.google.com https://www.gstatic.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com wss:",
+    "connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss:",
     "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.firebaseapp.com https://accounts.google.com",
+    ...(IS_PRODUCTION ? ["frame-ancestors 'self'"] : []),
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",

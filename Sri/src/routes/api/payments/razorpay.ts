@@ -136,6 +136,17 @@ export const Route = (createFileRoute as any)("/api/payments/razorpay")({
             token,
           } = parsed.data;
 
+          // Enforce fixed consultation fee server-side to prevent client-side amount tampering
+          if (category === "Consultation" && amountInr !== 250) {
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                error: "Consultation fee must be exactly ₹250.",
+              }),
+              { status: 400, headers: JSON_HEADERS },
+            );
+          }
+
           // Honor Idempotency-Key header so retried/double-clicked requests return the same order
           const rawIdemKey = request.headers.get("idempotency-key")?.trim();
           const scopedIdemKey =

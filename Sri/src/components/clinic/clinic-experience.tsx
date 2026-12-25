@@ -51,9 +51,11 @@ function ClinicExperienceInner() {
       if (cancelled || !res.ok || !res.authenticated || !res.session) return;
       const pulled = await pullServerClinicState();
       if (cancelled) return;
-      if (pulled.ok && pulled.state) {
-        clinicActions.hydrateFromServer(pulled.state, undefined, true);
-      }
+      clinicActions.hydrateFromServer(
+        pulled.ok && pulled.state ? pulled.state : {},
+        res.user ?? undefined,
+        true,
+      );
       const existing = clinicActions.getState().users.find((u) => u.id === res.session!.userId);
       if (existing) {
         clinicActions.completeSignIn(existing.id, true);

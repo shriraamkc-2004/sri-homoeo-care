@@ -1631,7 +1631,21 @@ export const clinicActions = {
     const state = getSnapshot();
     const user = state.users.find((u) => u.id === state.activeUserId);
     clearServerSessionToken();
-    void serverLogout();
+    void serverLogout().catch(() => undefined);
+    if (typeof window !== "undefined") {
+      void import("@/lib/firebase").then((m) => m.signOutFirebase()).catch(() => undefined);
+      void import("@/lib/clinic-auth")
+        .then((m) => m.clearClinicAuthStorage())
+        .catch(() => undefined);
+      void import("@/lib/daily-vitals")
+        .then((m) => m.clearAllVitalsStorage())
+        .catch(() => undefined);
+      try {
+        window.localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore storage access errors
+      }
+    }
     persist(
       {
         ...state,

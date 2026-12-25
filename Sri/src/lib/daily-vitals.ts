@@ -91,6 +91,24 @@ export function saveVitalsEntries(storageKey: string, entries: DailyVitalsEntry[
   }
 }
 
+export function clearAllVitalsStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(STORAGE_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export function useDailyVitals(storageKey: string): DailyVitalsEntry[] {
   const [entries, setEntries] = useState<DailyVitalsEntry[]>(() => getSeedVitalsEntries());
 

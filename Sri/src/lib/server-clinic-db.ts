@@ -44,6 +44,7 @@ export interface PersistedAuthAccount {
 }
 
 // Server-only precomputed scrypt hashes for initial clinic accounts (zero plaintext credentials in client bundles)
+const DEFAULT_DOCTOR_USERNAME = "doctor";
 const DEFAULT_ADMIN_USERNAME = "7845250204";
 const INITIAL_SERVER_PASSWORD_HASHES: Readonly<Record<string, string>> = {
   "usr-admin-01":
@@ -53,6 +54,11 @@ const INITIAL_SERVER_PASSWORD_HASHES: Readonly<Record<string, string>> = {
   "usr-patient-preview":
     "scrypt:f7c357a96593fd524e14c8fccffb67cc:151f54a18d4c4c44c748afc2da4bb7a404324afbdbe3559d14f6f651798c89f0884bc05b1247e3294f0d7681189f9d0532b0e38fb01660bb2f8a8d7969c71762",
 };
+
+function getEffectiveDoctorUsername(): string {
+  const fromEnv = process.env["DOCTOR_LOGIN_USERNAME"]?.trim();
+  return fromEnv && fromEnv.length >= 2 ? fromEnv.toLowerCase() : DEFAULT_DOCTOR_USERNAME;
+}
 
 function getEffectiveAdminUsername(): string {
   const fromEnv = process.env["ADMIN_LOGIN_USERNAME"]?.trim();
@@ -334,7 +340,9 @@ export async function authenticateServerAccount(
   const normalized = identifier.trim().toLowerCase();
   const digits = normalized.replace(/\D/g, "").slice(-10);
   const adminUsername = getEffectiveAdminUsername();
+  const doctorUsername = getEffectiveDoctorUsername();
   const isAdminUsernameMatch = normalized === adminUsername;
+  const isDoctorUsernameMatch = normalized === doctorUsername;
 
   let found: PersistedAuthAccount | null = null;
 
@@ -348,6 +356,7 @@ export async function authenticateServerAccount(
             OR LOWER(${clinicAuthAccounts.fullName}) = ${normalized}
             OR LOWER(COALESCE(${clinicAuthAccounts.profileJson}->>'username', '')) = ${normalized}
             OR (${isAdminUsernameMatch} = TRUE AND ${clinicAuthAccounts.role} = 'admin')
+            OR (${isDoctorUsernameMatch} = TRUE AND ${clinicAuthAccounts.role} = 'doctor')
             OR (LENGTH(${digits}) = 10 AND RIGHT(REGEXP_REPLACE(COALESCE(${clinicAuthAccounts.mobile}, ''), '[^0-9]', '', 'g'), 10) = ${digits})`,
         )
         .limit(1);
@@ -358,7 +367,13 @@ export async function authenticateServerAccount(
           id: row.id,
           role: row.role as PortalRole,
           fullName: row.fullName,
-          username: profile?.username ?? (row.role === "admin" ? adminUsername : undefined),
+          username:
+            profile?.username ??
+            (row.role === "admin"
+              ? adminUsername
+              : row.role === "doctor"
+                ? doctorUsername
+                : undefined),
           email: row.email,
           mobile: row.mobile ?? "",
           passwordHash: row.passwordHash,
@@ -379,6 +394,7 @@ export async function authenticateServerAccount(
         acc.email.toLowerCase() === normalized ||
         (accUsername && accUsername === normalized) ||
         (acc.role === "admin" && isAdminUsernameMatch) ||
+        (acc.role === "doctor" && isDoctorUsernameMatch) ||
         emailPrefix === normalized ||
         acc.fullName.toLowerCase() === normalized ||
         (digits.length === 10 && accDigits === digits)
@@ -523,7 +539,81 @@ export async function registerPatientServerAccount(
 }
 
 /**
- * Links or registers a Firebase Google Sign-In user in Cloud SQL (`users` + `clinic_auth_accounts`).
+ * Looks up a safe user profile (password stripped) for session restoration across page reloads.
+ */
+export async function getServerAccountProfileById(
+  userId: string,
+): Promise<Omit<UserAccount, "password"> | null> {
+  const fromMemory = serverMemoryAccounts.get(userId);
+  if (fromMemory) {
+    return fromMemory.profile;
+  }
+
+  const pgReady = await ensureClinicServerTables();
+  if (pgReady) {
+    try {
+      const rows = await db
+        .select({ profileJson: clinicAuthAccounts.profileJson })
+        .from(clinicAuthAccounts)
+        .where(eq(clinicAuthAccounts.id, userId))
+        .limit(1);
+      if (rows[0]?.profileJson) {
+        return rows[0].profileJson as Omit<UserAccount, "password">;
+      }
+    } catch (error) {
+      console.warn(
+        "Session profile lookup fell back to snapshot:",
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
+
+  const snapUser = serverMemorySnapshot?.state.users.find((u) => u.id === userId);
+  if (snapUser) {
+    return stripUserPassword(snapUser);
+  }
+  return null;
+}
+
+async function ensureUserPresentInClinicSnapshot(
+  safeUser: Omit<UserAccount, "password">,
+  pgReady: boolean,
+): Promise<void> {
+  try {
+    const existingSnap = serverMemorySnapshot;
+    if (existingSnap) {
+      const hasUser = existingSnap.state.users.some((u) => u.id === safeUser.id);
+      if (!hasUser) {
+        await saveClinicSnapshot({
+          ...existingSnap.state,
+          users: [...existingSnap.state.users, { ...safeUser, password: "" }],
+        });
+      }
+      return;
+    }
+
+    if (pgReady) {
+      const rows = await db
+        .select({ payload: clinicStateSnapshots.payload })
+        .from(clinicStateSnapshots)
+        .where(eq(clinicStateSnapshots.id, "primary"))
+        .limit(1);
+      const snapPayload = rows[0]?.payload as ClinicStoreState | undefined;
+      if (snapPayload && !snapPayload.users.some((u) => u.id === safeUser.id)) {
+        await saveClinicSnapshot({
+          ...snapPayload,
+          users: [...snapPayload.users, { ...safeUser, password: "" }],
+        });
+      }
+    }
+  } catch {
+    // Non-fatal: client push /api/clinic/state will also merge ownIncomingUser cleanly
+  }
+}
+
+/**
+ * Links or registers a Firebase Google Sign-In user in Cloud SQL (`users` + `clinic_auth_accounts`)
+ * and ensures their patient profile is present in `clinic_state_snapshots` for reload persistence.
  */
 export async function authenticateOrRegisterFirebaseGoogleUser(
   firebaseUser: {
@@ -542,8 +632,11 @@ export async function authenticateOrRegisterFirebaseGoogleUser(
     try {
       await getOrCreateUser(firebaseUser.uid, normalizedEmail, displayName, "patient");
     } catch (error) {
-      console.error("Failed to sync Firebase user to Cloud SQL users table:", error);
-      return { ok: false, error: "Unable to synchronize account profile right now." };
+      // Non-fatal: keep Google login resilient during transient Cloud SQL cold starts
+      console.warn(
+        "Non-fatal Firebase users table sync warning:",
+        error instanceof Error ? error.message : error,
+      );
     }
   }
 
@@ -580,7 +673,10 @@ export async function authenticateOrRegisterFirebaseGoogleUser(
         }
       }
     } catch (error) {
-      console.error("Firebase account lookup failed:", error);
+      console.warn(
+        "Firebase account lookup fell back to memory cache:",
+        error instanceof Error ? error.message : error,
+      );
     }
   }
 
@@ -595,6 +691,7 @@ export async function authenticateOrRegisterFirebaseGoogleUser(
 
   if (found) {
     serverMemoryAccounts.set(found.id, found);
+    await ensureUserPresentInClinicSnapshot(found.profile, pgReady);
     return { ok: true, account: found };
   }
 
@@ -635,9 +732,19 @@ export async function authenticateOrRegisterFirebaseGoogleUser(
     createdAt: nowIso,
   };
 
+  let persistedAccount: PersistedAuthAccount = {
+    id: newUserId,
+    role: "patient",
+    fullName: displayName,
+    email: normalizedEmail,
+    mobile: "",
+    passwordHash: placeholderHash,
+    profile: safeProfile,
+  };
+
   if (pgReady) {
     try {
-      await db
+      const inserted = await db
         .insert(clinicAuthAccounts)
         .values({
           id: newUserId,
@@ -656,24 +763,34 @@ export async function authenticateOrRegisterFirebaseGoogleUser(
             firebaseUid: firebaseUser.uid,
             updatedAt: new Date(),
           },
-        });
+        })
+        .returning();
+
+      const row = inserted[0];
+      if (row) {
+        const rowProfile = row.profileJson as Omit<UserAccount, "password">;
+        persistedAccount = {
+          id: row.id,
+          role: row.role as PortalRole,
+          fullName: row.fullName,
+          username: rowProfile?.username,
+          email: row.email,
+          mobile: row.mobile ?? "",
+          passwordHash: row.passwordHash,
+          profile: rowProfile,
+        };
+      }
     } catch (error) {
-      console.error("Failed to persist Firebase patient account:", error);
-      return { ok: false, error: "Unable to create patient account right now." };
+      console.warn(
+        "Firebase patient DB persistence fell back to memory cache:",
+        error instanceof Error ? error.message : error,
+      );
     }
   }
 
-  const created: PersistedAuthAccount = {
-    id: newUserId,
-    role: "patient",
-    fullName: displayName,
-    email: normalizedEmail,
-    mobile: "",
-    passwordHash: placeholderHash,
-    profile: safeProfile,
-  };
-  serverMemoryAccounts.set(created.id, created);
-  return { ok: true, account: created };
+  serverMemoryAccounts.set(persistedAccount.id, persistedAccount);
+  await ensureUserPresentInClinicSnapshot(persistedAccount.profile, pgReady);
+  return { ok: true, account: persistedAccount };
 }
 
 export async function verifyDoctorPasswordServer(

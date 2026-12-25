@@ -473,12 +473,18 @@ object ApkUpdateManager {
                         conn.disconnect()
 
                         if (isValidApkHeader(targetFile)) {
-                            if (release.sha256.isNotBlank()) {
-                                val actualSha = computeSha256(targetFile)
-                                if (!actualSha.equals(release.sha256, ignoreCase = true)) {
-                                    targetFile.delete()
-                                    continue
-                                }
+                            if (release.sha256.isBlank()) {
+                                targetFile.delete()
+                                continue
+                            }
+                            val actualSha = computeSha256(targetFile)
+                            if (!actualSha.equals(release.sha256, ignoreCase = true)) {
+                                targetFile.delete()
+                                continue
+                            }
+                            if (!verifyApkSigningCertificate(context, targetFile)) {
+                                targetFile.delete()
+                                continue
                             }
                             successFile = targetFile
                             break
@@ -581,6 +587,51 @@ object ApkUpdateManager {
         } catch (_: Exception) {
             false
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkSigningCertificate(context: Context, apkFile: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val installedCerts = getPackageSigningCertDigests(pm, context.packageName, null)
+            val archiveCerts = getPackageSigningCertDigests(pm, null, apkFile.absolutePath)
+            installedCerts.isNotEmpty() && archiveCerts.any { it in installedCerts }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getPackageSigningCertDigests(
+        pm: PackageManager,
+        packageName: String?,
+        archivePath: String?,
+    ): Set<String> {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val pkgInfo = if (archivePath != null) {
+            pm.getPackageArchiveInfo(archivePath, flags)
+        } else if (packageName != null) {
+            pm.getPackageInfo(packageName, flags)
+        } else {
+            null
+        } ?: return emptySet()
+
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo.signingInfo?.apkContentsSigners
+                ?: pkgInfo.signingInfo?.signingCertificateHistory
+        } else {
+            pkgInfo.signatures
+        } ?: return emptySet()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            md.reset()
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     private fun computeSha256(file: File): String {

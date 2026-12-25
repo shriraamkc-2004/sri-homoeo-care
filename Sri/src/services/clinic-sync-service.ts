@@ -470,9 +470,10 @@ export async function serverRestoreSession(): Promise<{
     persistent: boolean;
     exp: number | null;
   } | null;
+  user?: UserAccount | null;
 }> {
   if (typeof window === "undefined") {
-    return { ok: false, authenticated: false, session: null };
+    return { ok: false, authenticated: false, session: null, user: null };
   }
   try {
     const res = await fetch("/api/auth/session", {
@@ -482,7 +483,7 @@ export async function serverRestoreSession(): Promise<{
       headers: buildHeaders(false),
     });
     if (!res.ok) {
-      return { ok: false, authenticated: false, session: null };
+      return { ok: false, authenticated: false, session: null, user: null };
     }
     const payload = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
@@ -495,6 +496,7 @@ export async function serverRestoreSession(): Promise<{
         persistent: boolean;
         exp: number | null;
       } | null;
+      user?: UserAccount | null;
     };
     if (payload.authenticated) {
       hasServerCookieSession = true;
@@ -503,9 +505,10 @@ export async function serverRestoreSession(): Promise<{
       ok: Boolean(payload.ok),
       authenticated: Boolean(payload.authenticated),
       session: payload.session ?? null,
+      user: payload.user ?? null,
     };
   } catch {
-    return { ok: false, authenticated: false, session: null };
+    return { ok: false, authenticated: false, session: null, user: null };
   }
 }
 

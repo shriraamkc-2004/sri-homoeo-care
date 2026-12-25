@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  authenticateOrRegisterFirebaseGoogleUser,
   authenticateServerAccount,
   changeServerAccountPassword,
+  getServerAccountProfileById,
   issueSessionToken,
   sanitizeClinicStateForSession,
   verifySessionTokenString,
@@ -98,5 +100,31 @@ describe("Admin & Server Authentication Hardening", () => {
     for (const user of sanitized.users ?? []) {
       expect(user.password).toBe("");
     }
+  });
+
+  it("provisions and restores Firebase Google patient accounts without duplicating on repeat sign-in", async () => {
+    const seedUsers = clinicActions.getState().users;
+    const uniqueSuffix = Date.now().toString(36);
+    const uid = `fbuid${uniqueSuffix}123456`;
+    const email = `google.patient.${uniqueSuffix}@example.com`;
+
+    const first = await authenticateOrRegisterFirebaseGoogleUser(
+      { uid, email, name: "Google Test Patient" },
+      seedUsers,
+    );
+    expect(first.ok).toBe(true);
+    expect(first.account?.role).toBe("patient");
+    expect(first.account?.email).toBe(email);
+
+    const second = await authenticateOrRegisterFirebaseGoogleUser(
+      { uid, email, name: "Google Test Patient" },
+      seedUsers,
+    );
+    expect(second.ok).toBe(true);
+    expect(second.account?.id).toBe(first.account?.id);
+
+    const restoredProfile = await getServerAccountProfileById(first.account!.id);
+    expect(restoredProfile).not.toBeNull();
+    expect(restoredProfile?.email).toBe(email);
   });
 });

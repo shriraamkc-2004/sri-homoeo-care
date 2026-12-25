@@ -82,6 +82,17 @@ export function setActiveUser(user: ClinicUser | null) {
   }
 }
 
+export function clearClinicAuthStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(ACTIVE_USER_KEY);
+    localStorage.removeItem(USERS_KEY);
+    localStorage.removeItem(APPOINTMENTS_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 // -------------------------------------------------------------
 // Appointments Storage & Queries
 // -------------------------------------------------------------

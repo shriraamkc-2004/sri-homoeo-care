@@ -1,6 +1,0 @@
-{
-  "summary":  "Implementation plan for full Web-to-Android dashboard parity (starting directly at Sign In / Sign Up without marketing website pages), strict bidirectional real-time data synchronization across Patient, Doctor, and Admin portals, and publishing the downloadable Android APK (v2.2.0) on the clinic website.",
-  "updatedAt":  "2026-11-29T17:20:49.567308673Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}

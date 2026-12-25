@@ -45,3 +45,5 @@ temp_chrome/
 .playwright-mcp/
 .agents/
 *.tmp
+
+.aistudio/
